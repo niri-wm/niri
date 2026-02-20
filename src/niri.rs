@@ -187,7 +187,7 @@ use crate::ui::mru::{MruCloseRequest, WindowMruUi, WindowMruUiRenderElement};
 use crate::ui::screen_transition::{self, ScreenTransition};
 use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
 use crate::utils::scale::{closest_representable_scale, guess_monitor_scale};
-use crate::utils::spawning::{CHILD_DISPLAY, CHILD_ENV};
+use crate::utils::spawning::{self, CHILD_DISPLAY, CHILD_ENV};
 use crate::utils::vblank_throttle::VBlankThrottle;
 use crate::utils::watcher::Watcher;
 use crate::utils::xwayland::satellite::Satellite;
@@ -774,6 +774,7 @@ impl KeyboardFocus {
 pub struct State {
     pub backend: Backend,
     pub niri: Niri,
+    pub spawner: spawning::Spawner,
 }
 
 impl State {
@@ -806,6 +807,8 @@ impl State {
             Backend::Tty(tty)
         };
 
+        let spawner = spawning::Spawner::new();
+
         let mut niri = Niri::new(
             config.clone(),
             event_loop,
@@ -817,7 +820,11 @@ impl State {
         );
         backend.init(&mut niri);
 
-        let mut state = Self { backend, niri };
+        let mut state = Self {
+            backend,
+            niri,
+            spawner,
+        };
 
         // Load the xkb_file config option if set by the user.
         state.load_xkb_file();
@@ -3097,8 +3104,6 @@ impl Niri {
 
     #[cfg(feature = "dbus")]
     pub fn inhibit_power_key(&mut self) -> anyhow::Result<()> {
-        use smithay::reexports::rustix::io::{fcntl_setfd, FdFlags};
-
         let conn = zbus::blocking::Connection::system()?;
 
         let message = conn.call_method(
@@ -3112,7 +3117,7 @@ impl Niri {
         let fd: zbus::zvariant::OwnedFd = message.body().deserialize()?;
 
         // Don't leak the fd to child processes.
-        if let Err(err) = fcntl_setfd(&fd, FdFlags::CLOEXEC) {
+        if let Err(err) = spawning::set_cloexec(&fd) {
             warn!("error setting CLOEXEC on inhibit fd: {err:?}");
         };
 
