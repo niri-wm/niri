@@ -4245,9 +4245,10 @@ impl Niri {
 
         // Get the render cursor to draw.
         let cursor_scale = output_scale.integer_scale();
-        let render_cursor = self.cursor_manager.get_render_cursor(cursor_scale);
+        let fractional_scale = output_scale.fractional_scale();
+        let render_cursor = self.cursor_manager.get_render_cursor(cursor_scale, fractional_scale);
 
-        let output_scale = Scale::from(output.current_scale().fractional_scale());
+        let output_scale = Scale::from(fractional_scale);
 
         match render_cursor {
             RenderCursor::Hidden => (),
@@ -4501,8 +4502,11 @@ impl Niri {
                     let cursor_scale = output.current_scale().integer_scale();
                     let cursor = self
                         .cursor_manager
-                        .get_cursor_with_name(icon, cursor_scale)
-                        .unwrap_or_else(|| self.cursor_manager.get_default_cursor(cursor_scale));
+                        .get_cursor_with_name(icon, cursor_scale, output_scale)
+                        .unwrap_or_else(|| {
+                            self.cursor_manager
+                                .get_default_cursor(cursor_scale, output_scale)
+                        });
 
                     // There's no cursor surface, but there might be a DnD icon.
                     if let Some(dnd_icon) = &self.dnd_icon {
