@@ -4253,18 +4253,36 @@ impl Niri {
         match render_cursor {
             RenderCursor::Hidden => (),
             RenderCursor::Surface { surface, hotspot } => {
-                let pointer_pos =
+                let mult = self.cursor_manager.size_multiplier() as f64;
+                let surface_top_left =
                     (pointer_pos - hotspot.to_f64()).to_physical_precise_round(output_scale);
 
-                push_elements_from_surface_tree(
-                    renderer,
-                    &surface,
-                    pointer_pos,
-                    output_scale,
-                    1.,
-                    Kind::Cursor,
-                    &mut |elem| push(elem.into()),
-                );
+                if (mult - 1.0).abs() < 0.001 {
+                    push_elements_from_surface_tree(
+                        renderer,
+                        &surface,
+                        surface_top_left,
+                        output_scale,
+                        1.,
+                        Kind::Cursor,
+                        &mut |elem| push(elem.into()),
+                    );
+                } else {
+                    let anchor: Point<i32, Physical> =
+                        pointer_pos.to_physical_precise_round(output_scale);
+                    push_elements_from_surface_tree(
+                        renderer,
+                        &surface,
+                        surface_top_left,
+                        output_scale,
+                        1.,
+                        Kind::Cursor,
+                        &mut |elem| {
+                            let scaled = RescaleRenderElement::from_element(elem, anchor, mult);
+                            push(scaled.into());
+                        },
+                    );
+                }
             }
             RenderCursor::Named {
                 icon,
@@ -4399,6 +4417,10 @@ impl Niri {
                 })
                 .to_f64();
 
+                // Expand bbox by the magnify multiplier around the hotspot so that overlap
+                // detection covers the scaled surface cursor.
+                let mult = f64::from(self.cursor_manager.size_multiplier());
+
                 // FIXME we basically need to pick the largest scale factor across the overlapping
                 // outputs, this is how it's usually done in clients as well.
                 let mut cursor_scale = 1.;
@@ -4419,6 +4441,10 @@ impl Niri {
                         + geo.loc;
                     let mut bbox = bbox_from_surface_tree(surface, (0, 0)).to_f64();
                     bbox.loc += surface_pos;
+                    if mult > 1.01 {
+                        bbox.loc = pointer_pos + (bbox.loc - pointer_pos).upscale(mult);
+                        bbox.size = bbox.size.upscale(mult);
+                    }
 
                     if let Some(mut overlap) = geo.intersection(bbox) {
                         overlaps = true;
@@ -7937,6 +7963,7 @@ fn scale_relocate_crop<E: Element>(
 niri_render_elements! {
     PointerRenderElements<R> => {
         Wayland = WaylandSurfaceRenderElement<R>,
+        WaylandRescaled = RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
         NamedPointer = MemoryRenderBufferRenderElement<R>,
     }
 }
