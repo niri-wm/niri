@@ -366,7 +366,11 @@ pub enum Action {
     #[knuffel(skip)]
     ConsumeOrExpelWindowRightById(u64),
     ConsumeWindowIntoColumn,
+    ConsumeWindowIntoColumnLeft,
     ExpelWindowFromColumn,
+    ExpelWindowFromColumnLeft,
+    ExpelFocusedWindowFromColumn,
+    ExpelFocusedWindowFromColumnLeft,
     SwapWindowLeft(#[knuffel(property(name = "focus"), default = true)] bool),
     SwapWindowRight(#[knuffel(property(name = "focus"), default = true)] bool),
     ToggleColumnTabbedDisplay,
@@ -725,7 +729,13 @@ impl From<niri_ipc::Action> for Action {
                 Self::ConsumeOrExpelWindowRightById(id)
             }
             niri_ipc::Action::ConsumeWindowIntoColumn {} => Self::ConsumeWindowIntoColumn,
+            niri_ipc::Action::ConsumeWindowIntoColumnLeft {} => Self::ConsumeWindowIntoColumnLeft,
             niri_ipc::Action::ExpelWindowFromColumn {} => Self::ExpelWindowFromColumn,
+            niri_ipc::Action::ExpelWindowFromColumnLeft {} => Self::ExpelWindowFromColumnLeft,
+            niri_ipc::Action::ExpelFocusedWindowFromColumn {} => Self::ExpelFocusedWindowFromColumn,
+            niri_ipc::Action::ExpelFocusedWindowFromColumnLeft {} => {
+                Self::ExpelFocusedWindowFromColumnLeft
+            }
             niri_ipc::Action::SwapWindowRight { focus } => Self::SwapWindowRight(focus),
             niri_ipc::Action::SwapWindowLeft { focus } => Self::SwapWindowLeft(focus),
             niri_ipc::Action::ToggleColumnTabbedDisplay {} => Self::ToggleColumnTabbedDisplay,
