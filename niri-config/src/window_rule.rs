@@ -37,6 +37,8 @@ pub struct WindowRule {
     pub open_focused: Option<bool>,
     #[knuffel(child, unwrap(argument))]
     pub on_xdg_activate: Option<OnXdgActivate>,
+    #[knuffel(child, unwrap(argument))]
+    pub grab_mouse_when_focused: Option<bool>,
 
     // Rules applied dynamically.
     #[knuffel(child, unwrap(argument))]
