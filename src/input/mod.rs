@@ -57,6 +57,7 @@ use crate::dbus::gnome_shell::GlobalShortcutsPortalBinds;
 use crate::layout::scrolling::ScrollDirection;
 use crate::layout::{ActivateWindow, LayoutElement as _};
 use crate::niri::{CastTarget, Niri, PointerVisibility, State};
+use crate::protocols::xx_hotkey::HeldInput;
 use crate::ui::mru::{WindowMru, WindowMruUi};
 use crate::ui::screenshot_ui::ScreenshotUi;
 use crate::utils::spawning::{spawn, spawn_sh};
@@ -738,6 +739,20 @@ impl State {
                         is_in_screenshot,
                     )
                 };
+
+                let hotkeys = &mut this.niri.xx_hotkey_state;
+                let hotkey_fired = if !pressed {
+                    hotkeys.on_release(HeldInput::Key(key_code), serial.into(), time.millis())
+                } else if !is_inhibiting_shortcuts && !is_locked {
+                    let xkb = keysym.xkb().lock().unwrap();
+                    hotkeys.on_key_press(&xkb, key_code, modifiers, serial.into(), time.millis())
+                } else {
+                    false
+                };
+
+                if hotkey_fired && matches!(res, ShouldInterceptResult::Forward) {
+                    return ShouldInterceptResult::InterceptOnly;
+                }
 
                 if res.should_forward() {
                     if pressed && this.handle_focus_on_type_in_overview(modified) {
@@ -3254,9 +3269,20 @@ impl State {
         let mod_down = modifiers.contains(mod_key.to_modifiers());
 
         if ButtonState::Released == button_state {
+            let hotkey_released = self.niri.xx_hotkey_state.on_release(
+                HeldInput::Button(button_code),
+                serial.into(),
+                event.time().millis(),
+            );
+
             if let Some(bind) = self.niri.pending_mouse_release_binds.remove(&button_code) {
                 self.niri.suppressed_buttons.remove(&button_code);
                 self.handle_bind(bind, false, event.time());
+                return;
+            }
+
+            if hotkey_released {
+                self.niri.suppressed_buttons.remove(&button_code);
                 return;
             }
         }
@@ -3290,6 +3316,14 @@ impl State {
                 }
             }
 
+            let hotkey_fired = !self.niri.is_locked()
+                && self.niri.xx_hotkey_state.on_button_press(
+                    button_code,
+                    modifiers,
+                    serial.into(),
+                    event.time().millis(),
+                );
+
             if is_mru_open || self.niri.mods_with_mouse_binds.contains(&modifiers) {
                 if let Some(bind) = match button {
                     // Screenshot UI takes precedence over binds.
@@ -3319,6 +3353,10 @@ impl State {
                     }
                     return;
                 }
+            }
+
+            if hotkey_fired {
+                return;
             }
 
             // We received an event for the regular pointer, so show it now.
