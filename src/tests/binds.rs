@@ -849,9 +849,7 @@ fn layouts() {
     -AC10  47 XK_dead_acute
     ");
 
-    // We require the modifiers to match the bind for it to trigger.
-    // So Ctrl-? cannot be triggered on us-qwerty since entering ? necessarily requires a Shift.
-    // If you spell out Shift like Super-Shift-?, it should be triggerable.
+    // US '?' needs Shift, whether or not the bind includes it.
     let c = r#"
     input {
         keyboard {
@@ -879,9 +877,8 @@ fn layouts() {
         surface key pressed: 42
         surface modifiers: depressed=5, latched=0, locked=0, group=0
     +AB10  61 XK_question
-        surface key pressed: 53
+        niri test-action
     -AB10  61 XK_question
-        surface key released: 53
     ");
     assert_snapshot!(run(c, "+LWIN +LFSH +AB10 -AB10"),
     @"
@@ -896,8 +893,7 @@ fn layouts() {
     -AB10  61 XK_question
     ");
 
-    // The BÉPO example from the docs. The key should be bindable by both « and < trigger.
-    // But you have to spell out Mod5 since niri requires all modifiers be spelled.
+    // Keep explicit Mod5 binds working on BÉPO.
     let c = r#"
     input {
         keyboard {
@@ -2472,4 +2468,323 @@ fn redundant_modifier_binds() {
         run("binds { Alt+Q { release { close-window; }; }; }", input),
         run("binds { Alt+Alt+Q { release { close-window; }; }; }", input)
     );
+}
+
+#[test]
+fn consumed_modifiers_keep_shift_for_letters() {
+    let c = r#"
+    input {
+        keyboard {
+            xkb {
+                layout "us"
+                options "caps:capslock"
+            }
+        }
+    }
+    binds {
+        Mod+Q { close-window; }
+    }
+    "#;
+
+    for (caps, keysym) in [("", "XK_Q"), ("+CAPS -CAPS ", "XK_q")] {
+        let events = run(c, &format!("{caps}+LWIN +LFSH +AD01 -AD01"));
+        let expected_key = format!("+AD01  24 {keysym}\n");
+        assert!(events.contains(&expected_key), "{events}");
+        assert!(events.contains("surface key pressed: 16"), "{events}");
+        assert!(events.contains("surface key released: 16"), "{events}");
+        assert!(!events.contains("niri test-action"), "{events}");
+    }
+}
+
+#[test]
+fn consumed_modifiers_keep_explicit_binds() {
+    insta::allow_duplicates! {
+        for explicit in ["Mod+Shift+plus", "Mod+Shift+equal"] {
+            // Pass-through makes the selected bind visible in client events.
+            let specific = format!("{explicit} pass-through=true {{ close-window; }}");
+            let generic = "Mod+plus { close-window; }";
+            for binds in [
+                format!("{generic}\n{specific}"),
+                format!("{specific}\n{generic}"),
+            ] {
+                let c = format!("binds {{\n{binds}\n}}");
+                assert_snapshot!(run(&c, "+LWIN +LFSH +AE12 -AE12"), @"
+                +LWIN 133 XK_Super_L
+                    surface key pressed: 125
+                    surface modifiers: depressed=64, latched=0, locked=0, group=0
+                +LFSH  50 XK_Shift_L
+                    surface key pressed: 42
+                    surface modifiers: depressed=65, latched=0, locked=0, group=0
+                +AE12  21 XK_plus
+                    niri test-action
+                    surface key pressed: 13
+                -AE12  21 XK_plus
+                    surface key released: 13
+                ");
+            }
+        }
+    }
+}
+
+#[test]
+fn consumed_modifiers() {
+    let c = r#"
+    binds {
+        Mod+equal pass-through=true { focus-column-right; }
+        Mod+plus { close-window; }
+        Mod+Up { focus-window-up; }
+        Ctrl+Alt+BackSpace { quit; }
+    }
+    "#;
+
+    assert_snapshot!(run(c, "+LWIN +LFSH +AE12 -AE12"), @"
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    +LFSH  50 XK_Shift_L
+        surface key pressed: 42
+        surface modifiers: depressed=65, latched=0, locked=0, group=0
+    +AE12  21 XK_plus
+        niri test-action
+    -AE12  21 XK_plus
+    ");
+
+    assert_snapshot!(run(c, "+LWIN +AE12 -AE12"), @"
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    +AE12  21 XK_equal
+        niri test-action
+        surface key pressed: 13
+    -AE12  21 XK_equal
+        surface key released: 13
+    ");
+
+    assert_snapshot!(run(c, "+LWIN +LFSH +UP -UP"), @"
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    +LFSH  50 XK_Shift_L
+        surface key pressed: 42
+        surface modifiers: depressed=65, latched=0, locked=0, group=0
+    +UP 111 XK_Up
+        surface key pressed: 103
+    -UP 111 XK_Up
+        surface key released: 103
+    ");
+
+    assert_snapshot!(run(c, "+BKSP -BKSP"), @"
+    +BKSP  22 XK_BackSpace
+        surface key pressed: 14
+    -BKSP  22 XK_BackSpace
+        surface key released: 14
+    ");
+
+    assert_snapshot!(run(c, "+LCTL +LALT +BKSP -BKSP"), @"
+    +LCTL  37 XK_Control_L
+        surface key pressed: 29
+        surface modifiers: depressed=4, latched=0, locked=0, group=0
+    +LALT  64 XK_Alt_L
+        surface key pressed: 56
+        surface modifiers: depressed=12, latched=0, locked=0, group=0
+    +BKSP  22 XK_BackSpace
+        niri test-action
+    -BKSP  22 XK_BackSpace
+    ");
+}
+
+#[test]
+fn consumed_modifiers_altgr() {
+    let c = r#"
+    input {
+        keyboard {
+            xkb {
+                layout "fr"
+                variant "bepo"
+            }
+        }
+    }
+
+    binds {
+        Mod+bar { close-window; }
+        Mod+Up { focus-window-up; }
+    }
+    "#;
+
+    assert_snapshot!(run(c, "+LWIN +RALT +AD01 -AD01"), @"
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    +RALT 108 XK_ISO_Level3_Shift
+        surface key pressed: 100
+        surface modifiers: depressed=192, latched=0, locked=0, group=0
+    +AD01  24 XK_bar
+        niri test-action
+    -AD01  24 XK_bar
+    ");
+
+    assert_snapshot!(run(c, "+LWIN +RALT +UP -UP"), @"
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    +RALT 108 XK_ISO_Level3_Shift
+        surface key pressed: 100
+        surface modifiers: depressed=192, latched=0, locked=0, group=0
+    +UP 111 XK_Up
+        surface key pressed: 103
+    -UP 111 XK_Up
+        surface key released: 103
+    ");
+}
+
+#[test]
+fn consumed_modifiers_keep_extra_shift_and_altgr() {
+    for (layout, bind, keys, extra, keysym, code) in [
+        (
+            "de",
+            "EuroSign",
+            "+RALT +AD03 -AD03",
+            "+LFSH",
+            "XK_EuroSign",
+            18,
+        ),
+        (
+            "gb",
+            "sterling",
+            "+LFSH +AE03 -AE03",
+            "+RALT",
+            "XK_sterling",
+            4,
+        ),
+    ] {
+        let config = format!(
+            r#"
+            input {{
+                keyboard {{
+                    xkb {{
+                        layout "us,{layout}"
+                        options "grp:lalt_toggle,caps:capslock"
+                    }}
+                }}
+            }}
+            binds {{
+                Mod+{bind} {{ close-window; }}
+            }}
+            "#
+        );
+        let prefix = "+LALT -LALT +CAPS -CAPS +LWIN";
+        let events = run(&config, &format!("{prefix} {keys}"));
+        assert!(events.contains("locked=2, group=1"), "{layout}\n{events}");
+        assert!(events.contains(keysym), "{layout}\n{events}");
+        assert!(events.contains("niri test-action"), "{layout}\n{events}");
+        assert!(
+            !events.contains(&format!("surface key pressed: {code}\n")),
+            "{layout}\n{events}"
+        );
+
+        let events = run(&config, &format!("{prefix} {extra} {keys}"));
+        assert!(events.contains("locked=2, group=1"), "{layout}\n{events}");
+        assert!(events.contains(keysym), "{layout}\n{events}");
+        assert!(
+            events.contains(&format!("surface key pressed: {code}\n")),
+            "{layout}\n{events}"
+        );
+        assert!(
+            events.contains(&format!("surface key released: {code}\n")),
+            "{layout}\n{events}"
+        );
+        assert!(!events.contains("niri test-action"), "{layout}\n{events}");
+    }
+}
+
+#[test]
+fn consumed_modifiers_level5_preserve_extra_shift() {
+    let c = r#"
+    input {
+        keyboard {
+            xkb {
+                layout "de"
+                variant "neo"
+            }
+        }
+    }
+    binds {
+        Mod+Up { close-window; }
+        Mod+exclamdown { close-window; }
+    }
+    "#;
+
+    for (keys, symbol) in [("+AD03 -AD03", "XK_Up"), ("+AD06 -AD06", "XK_exclamdown")] {
+        let events = run(c, &format!("+LWIN +RALT {keys}"));
+        assert!(events.contains(symbol), "{events}");
+        assert!(events.contains("niri test-action"), "{events}");
+    }
+
+    for (keys, symbol, code) in [
+        ("+AD03 -AD03", "XK_Up", 18),
+        ("+AD06 -AD06", "XK_NoSymbol", 21),
+    ] {
+        let events = run(c, &format!("+LWIN +RALT +LFSH {keys}"));
+        assert!(events.contains(symbol), "{events}");
+        assert!(
+            events.contains(&format!("surface key pressed: {code}\n")),
+            "{events}"
+        );
+        assert!(
+            events.contains(&format!("surface key released: {code}\n")),
+            "{events}"
+        );
+        assert!(!events.contains("niri test-action"), "{events}");
+    }
+}
+
+#[test]
+fn consumed_modifiers_copilot() {
+    let keymap = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/copilot.xkb");
+    let c = &format!(
+        r#"
+    input {{
+        keyboard {{
+            xkb {{
+                file {keymap:?}
+            }}
+        }}
+    }}
+    binds {{
+        XF86Assistant {{ close-window; }}
+        XF86TouchpadOff {{ close-window; }}
+    }}
+    "#
+    );
+
+    // Some keyboards send Super+Shift+F23 for the Copilot key.
+    assert_snapshot!(run(c, "+LWIN +LFSH +FK23 -FK23"), @"
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    +LFSH  50 XK_Shift_L
+        surface key pressed: 42
+        surface modifiers: depressed=65, latched=0, locked=0, group=0
+    +FK23 201 XF86XK_Assistant
+        niri test-action
+    -FK23 201 XF86XK_Assistant
+    ");
+
+    let bare = run(c, "+FK23 -FK23");
+    assert!(
+        bare.contains("XF86XK_TouchpadOff") && bare.contains("niri test-action"),
+        "{bare}"
+    );
+
+    for (input, symbol) in [
+        ("+LFSH +FK23 -FK23", "XF86XK_TouchpadOff"),
+        ("+LWIN +FK23 -FK23", "XF86XK_TouchpadOff"),
+        ("+LCTL +LWIN +LFSH +FK23 -FK23", "XF86XK_Assistant"),
+    ] {
+        let events = run(c, input);
+        assert!(events.contains(symbol), "{events}");
+        assert!(events.contains("surface key pressed: 193\n"), "{events}");
+        assert!(events.contains("surface key released: 193\n"), "{events}");
+        assert!(!events.contains("niri test-action"), "{events}");
+    }
 }
