@@ -599,3 +599,24 @@ binds {
     Mod+Ctrl+C { move-window-to-new-workspace-below "chat" focus=false; }
 }
 ```
+
+#### `focus-workspace`, `focus-workspace-down`, `focus-workspace-up`, `focus-workspace-previous`
+
+Switch to a different workspace on the focused monitor.
+
+You can pass a workspace index or [name](./Configuration:-Named-Workspaces.md) to `focus-workspace`.
+
+<sup>Since: next release</sup> You can switch instantly using the `skip-animation=true` property (or `--skip-animation` in `niri msg action`).
+
+```kdl
+binds {
+    // Switch to the workspace below, skipping the animation.
+    Mod+Page_Down { focus-workspace-down skip-animation=true; }
+
+    // Switch to the first workspace on the focused monitor.
+    Mod+1 { focus-workspace 1; }
+
+    // Switch to the "chat" workspace, skipping the animation.
+    Mod+C { focus-workspace "chat" skip-animation=true; }
+}
+```
