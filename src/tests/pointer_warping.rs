@@ -40,7 +40,7 @@ fn focus_workspace_on_other_output_keeps_pointer_already_there() {
     assert_eq!(f.niri_state().niri.layout.active_output(), Some(&out));
 
     f.niri_state().do_action(
-        Action::FocusWorkspace(WorkspaceReference::Name("two".into())),
+        Action::FocusWorkspace(WorkspaceReference::Name("two".into()), false),
         false,
         InputTime::now(),
     );
