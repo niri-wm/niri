@@ -1170,7 +1170,7 @@ impl State {
         drop(config);
 
         self.niri.layout.focus_output(&target);
-        self.move_cursor_to_output(&target);
+        self.center_cursor_on_output(&target);
     }
 
     /// Focus a specific window, taking care of a potential active output change and cursor
@@ -1314,6 +1314,16 @@ impl State {
     }
 
     pub fn move_cursor_to_output(&mut self, output: &Output) {
+        // Focus can move to the output the cursor is already on, e.g. when an IPC client such as
+        // a bar under the cursor changes focus. Don't yank the cursor away from it then.
+        if self.niri.output_under_cursor().as_ref() == Some(output) {
+            return;
+        }
+
+        self.center_cursor_on_output(output);
+    }
+
+    fn center_cursor_on_output(&mut self, output: &Output) {
         let geo = self.niri.global_space.output_geometry(output).unwrap();
         self.move_cursor(center(geo).to_f64());
     }
