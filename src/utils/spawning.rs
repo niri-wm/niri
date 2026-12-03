@@ -247,12 +247,17 @@ pub fn run_spawnserver() -> anyhow::Result<()> {
         let (_, read) = futures_util::future::join(scope, read).await;
         let buf = read?;
 
-        let Some((argc, mut buf)) = buf.split_first_chunk() else {
+        let Some((argc, buf)) = buf.split_first_chunk() else {
             // No bail!() here as this is the normal exit path when niri itself exits.
             // Don't want to print a warning in this case.
             std::process::exit(1);
         };
         let argc = u32::from_ne_bytes(*argc);
+
+        let Some((envc, mut buf)) = buf.split_first_chunk() else {
+            bail!("missing env count");
+        };
+        let envc = u32::from_ne_bytes(*envc);
 
         let mut command_args = std::iter::from_fn(move || {
             let (size_chunk, remainder) = buf.split_first_chunk()?;
@@ -264,12 +269,23 @@ pub fn run_spawnserver() -> anyhow::Result<()> {
 
         let arg0 = command_args.next().context("missing program")?;
         let mut command = Command::new(arg0);
-        command.args(command_args.by_ref().take(argc as usize));
+
+        let args = command_args.by_ref().take(argc as usize);
+        let mut got = 0;
+        let args = args.inspect(|_| got += 1);
+        command.args(args);
+        if got != argc {
+            bail!("read wrong number of args: expected {argc}, got {got}");
+        }
 
         command.env_clear();
-        command.envs(std::iter::from_fn(|| {
-            Some((command_args.next()?, command_args.next()?))
-        }));
+        let envs = std::iter::from_fn(|| Some((command_args.next()?, command_args.next()?)));
+        let mut got = 0;
+        let envs = envs.inspect(|_| got += 1);
+        command.envs(envs);
+        if got != envc {
+            bail!("read wrong number of envs: expected {envc}, got {got}");
+        }
 
         command.stdin(Stdio::null());
         command.stdout(Stdio::null());
@@ -286,6 +302,8 @@ pub fn run_spawnserver() -> anyhow::Result<()> {
 }
 
 fn prepare_spawnserver() -> Option<async_process::Child> {
+    let _span = tracy_client::span!();
+
     let mut spawnserver = if std::fs::exists("/proc/self/exe").map_err(|_| ()) == Ok(true) {
         std::process::Command::new("/proc/self/exe")
     } else {
@@ -320,7 +338,19 @@ async fn spawn_in_spawnserver(
     let mut buf = Vec::with_capacity(4096);
 
     let args = command.get_args();
+
+    let mut envs = env::vars_os().collect::<HashMap<_, _>>();
+    for (k, v) in command.get_envs() {
+        if let Some(v) = v {
+            envs.insert(k.to_owned(), v.to_owned());
+        } else {
+            envs.remove(k);
+        }
+    }
+
     buf.extend_from_slice(&(args.len() as u32).to_ne_bytes());
+    buf.extend_from_slice(&(envs.len() as u32).to_ne_bytes());
+
     let mut serialize = |str: &OsStr| {
         let len = str.len() as u32;
         buf.extend_from_slice(&len.to_ne_bytes());
@@ -332,18 +362,9 @@ async fn spawn_in_spawnserver(
         serialize(arg);
     }
 
-    let overrides = command.get_envs().collect::<HashMap<_, _>>();
-    for (k, v) in env::vars_os() {
-        if !overrides.contains_key(&*k) {
-            serialize(&k);
-            serialize(&v);
-        }
-    }
-    for (k, v) in overrides {
-        if let Some(v) = v {
-            serialize(k);
-            serialize(v);
-        }
+    for (k, v) in envs {
+        serialize(&k);
+        serialize(&v);
     }
 
     {
