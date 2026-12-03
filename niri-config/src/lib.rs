@@ -1379,6 +1379,8 @@ mod tests {
                 open-fullscreen false
                 open-floating false
                 open-focused true
+                open-pinned false
+                preserve-aspect-ratio true
                 default-window-height { fixed 500; }
                 default-column-display "tabbed"
                 default-floating-position x=100 y=-200 relative-to="bottom-left"
@@ -2251,6 +2253,7 @@ mod tests {
                             is_focused: None,
                             is_active_in_column: None,
                             is_floating: None,
+                            is_pinned: None,
                             is_window_cast_target: None,
                             is_urgent: None,
                             at_startup: None,
@@ -2270,6 +2273,7 @@ mod tests {
                             is_focused: None,
                             is_active_in_column: None,
                             is_floating: None,
+                            is_pinned: None,
                             is_window_cast_target: None,
                             is_urgent: None,
                             at_startup: None,
@@ -2285,6 +2289,7 @@ mod tests {
                             ),
                             is_active_in_column: None,
                             is_floating: None,
+                            is_pinned: None,
                             is_window_cast_target: None,
                             is_urgent: None,
                             at_startup: None,
@@ -2320,10 +2325,16 @@ mod tests {
                     on_xdg_activate: Some(
                         Ignore,
                     ),
+                    open_pinned: Some(
+                        false,
+                    ),
                     min_width: None,
                     min_height: None,
                     max_width: None,
                     max_height: None,
+                    preserve_aspect_ratio: Some(
+                        true,
+                    ),
                     focus_ring: BorderRule {
                         off: true,
                         on: false,

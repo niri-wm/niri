@@ -1808,6 +1808,7 @@ impl<W: LayoutElement> Workspace<W> {
             if let Some(rv) = self
                 .floating
                 .tiles_with_render_positions()
+                .filter(|(tile, _)| !tile.window().is_pinned())
                 .find_map(|(tile, tile_pos)| HitType::hit_tile(tile, tile_pos, pos))
             {
                 return Some(rv);
@@ -1876,6 +1877,12 @@ impl<W: LayoutElement> Workspace<W> {
 
     pub fn is_urgent(&self) -> bool {
         self.windows().any(|win| win.is_urgent())
+    }
+
+    pub fn pinned_tiles(&self) -> impl Iterator<Item = (&Tile<W>, Point<f64, Logical>)> {
+        self.floating
+            .tiles_with_render_positions()
+            .filter(|(tile, _)| tile.window().is_pinned())
     }
 
     pub fn activate_window(&mut self, window: &W::Id) -> bool {

@@ -284,6 +284,10 @@ impl LayoutElement for TestWindow {
     fn is_urgent(&self) -> bool {
         false
     }
+
+    fn is_pinned(&self) -> bool {
+        self.rules().open_pinned.unwrap_or(false)
+    }
 }
 
 fn arbitrary_size() -> impl Strategy<Value = Size<i32, Logical>> {
@@ -3560,6 +3564,88 @@ fn interactive_resize_to_negative() {
         },
     ];
     check_ops(ops);
+}
+
+#[test]
+fn pinned_windows_follow_into_empty_workspace_above_first() {
+    let options = Options {
+        layout: niri_config::Layout {
+            empty_workspace_above_first: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let pinned = |id| Op::AddWindow {
+        params: TestWindowParams {
+            is_floating: true,
+            rules: Some(ResolvedWindowRules {
+                open_pinned: Some(true),
+                ..Default::default()
+            }),
+            ..TestWindowParams::new(id)
+        },
+    };
+    let layout = check_ops_with_options(
+        options,
+        [
+            Op::AddOutput(1),
+            Op::AddWindow {
+                params: TestWindowParams::new(1),
+            },
+            pinned(2),
+            pinned(3),
+            Op::FocusWorkspaceUp,
+            Op::CompleteAnimations,
+        ],
+    );
+    let top = layout.monitors().next().unwrap().active_workspace_ref();
+    assert!(top.has_window(&2));
+    assert!(top.has_window(&3));
+    assert!(!top.has_window(&1));
+}
+
+#[test]
+fn floating_resize_preserves_aspect_ratio() {
+    let cases = [
+        (ResizeEdge::LEFT, -64., 0.),
+        (ResizeEdge::RIGHT, 64., 0.),
+        (ResizeEdge::TOP, 0., -40.),
+        (ResizeEdge::BOTTOM, 0., 40.),
+        (ResizeEdge::TOP_LEFT, -64., -40.),
+        (ResizeEdge::TOP_RIGHT, 64., -40.),
+        (ResizeEdge::BOTTOM_LEFT, -64., 40.),
+        (ResizeEdge::BOTTOM_RIGHT, 64., 40.),
+    ];
+    for (edges, dx, dy) in cases {
+        let mut layout = check_ops([
+            Op::AddOutput(1),
+            Op::AddWindow {
+                params: TestWindowParams {
+                    is_floating: true,
+                    bbox: Rectangle::from_size(Size::from((400, 250))),
+                    min_max_size: (Size::from((320, 200)), Size::from((600, 400))),
+                    rules: Some(ResolvedWindowRules {
+                        preserve_aspect_ratio: true,
+                        ..Default::default()
+                    }),
+                    ..TestWindowParams::new(1)
+                },
+            },
+        ]);
+        assert!(layout.interactive_resize_begin(1, edges));
+        for (multiplier, size) in [
+            (1., (464, 290)),
+            (-1., (336, 210)),
+            (-10., (320, 200)),
+            (10., (600, 375)),
+        ] {
+            assert!(layout
+                .interactive_resize_update(&1, Point::from((dx * multiplier, dy * multiplier))));
+            let (_, window) = layout.windows().next().unwrap();
+            assert_eq!(window.requested_size(), Some(Size::from(size)), "{edges:?}");
+        }
+        layout.interactive_resize_end(&1);
+    }
 }
 
 #[test]

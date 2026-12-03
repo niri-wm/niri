@@ -472,6 +472,13 @@ impl<W: LayoutElement> Monitor<W> {
 
         let prev_active_idx = self.active_workspace_idx;
         self.active_workspace_idx = idx;
+        let changed = prev_active_idx != idx;
+        if changed {
+            self.move_pinned_windows(prev_active_idx);
+        }
+        // A pinned tile can populate the empty workspace at the top.
+        let current_idx = current_idx + (self.active_workspace_idx - idx) as f64;
+        let idx = self.active_workspace_idx;
 
         let config = config.unwrap_or(self.options.animations.workspace_switch.0);
 
@@ -491,7 +498,7 @@ impl<W: LayoutElement> Monitor<W> {
             }
             _ => {
                 // Don't animate if nothing changed.
-                if prev_active_idx == idx {
+                if !changed {
                     return;
                 }
 
@@ -1357,6 +1364,38 @@ impl<W: LayoutElement> Monitor<W> {
         self.clean_up_workspaces();
     }
 
+    fn move_pinned_windows(&mut self, previous_idx: usize) {
+        let destination = self.workspaces[self.active_workspace_idx].id();
+        let previous = &mut self.workspaces[previous_idx];
+        let windows: Vec<_> = previous
+            .pinned_tiles()
+            .map(|(tile, _)| tile.window().id().clone())
+            .collect();
+
+        // Rebind the floating tiles immediately so surface commits and input can
+        // still find them while the workspace animation is in progress.
+        let removed: Vec<_> = windows
+            .into_iter()
+            .rev()
+            .map(|id| previous.remove_tile(&id, Transaction::new()))
+            .collect();
+        for removed in removed {
+            self.add_tile(
+                removed.tile,
+                MonitorAddWindowTarget::Workspace {
+                    id: destination,
+                    column_idx: None,
+                },
+                ActivateWindow::No,
+                false,
+                removed.width,
+                removed.is_full_width,
+                removed.is_floating,
+                None,
+            );
+        }
+    }
+
     /// Returns the geometry of the active window relative to and clamped to the output.
     ///
     /// During animations, assumes the final view position.
@@ -1582,8 +1621,15 @@ impl<W: LayoutElement> Monitor<W> {
     }
 
     pub fn window_under(&self, pos_within_output: Point<f64, Logical>) -> Option<(&W, HitType)> {
-        let (ws, geo) = self.workspace_under(pos_within_output)?;
+        if let Some(hit) = self
+            .active_workspace_ref()
+            .pinned_tiles()
+            .find_map(|(tile, pos)| HitType::hit_tile(tile, pos, pos_within_output))
+        {
+            return Some(hit);
+        }
 
+        let (ws, geo) = self.workspace_under(pos_within_output)?;
         if self.overview_progress.is_some() {
             let zoom = self.overview_zoom();
             let pos_within_workspace = (pos_within_output - geo.loc).downscale(zoom);
@@ -1723,6 +1769,32 @@ impl<W: LayoutElement> Monitor<W> {
                 Relocate::Relative,
             )
         };
+
+        let crop_bounds = Rectangle::from_size(self.view_size.to_physical_precise_ceil(scale));
+        let ws = self.active_workspace_ref();
+        let active_window = ws.active_window().map(LayoutElement::id);
+        for (tile, pos) in ws.pinned_tiles() {
+            let tile_focused = focus_ring && active_window == Some(tile.window().id());
+            tile.render(
+                ctx.r(),
+                pos,
+                XrayPos::default().offset(pos),
+                tile_focused,
+                &mut |elem| {
+                    let elem = crate::layout::floating::FloatingSpaceRenderElement::from(elem);
+                    let elem = WorkspaceRenderElement::from(elem);
+                    if let Some(elem) = CropRenderElement::from_element(elem, scale, crop_bounds) {
+                        let elem = MonitorInnerRenderElement::from(elem);
+                        let elem = RescaleRenderElement::from_element(elem, Point::default(), 1.);
+                        push(RelocateRenderElement::from_element(
+                            elem,
+                            Point::default(),
+                            Relocate::Relative,
+                        ));
+                    }
+                },
+            );
+        }
 
         // Draw in passes for correct Z ordering during window movement between workspaces:
         // - floating windows moving between workspaces
@@ -2093,11 +2165,17 @@ impl<W: LayoutElement> Monitor<W> {
             self.previous_workspace_id = Some(self.workspaces[self.active_workspace_idx].id());
         }
 
+        let previous_idx = self.active_workspace_idx;
+        let current_idx = gesture.current_idx;
         self.active_workspace_idx = new_idx;
+        if previous_idx != new_idx {
+            self.move_pinned_windows(previous_idx);
+        }
+        let current_idx = current_idx + (self.active_workspace_idx - new_idx) as f64;
         self.workspace_switch = Some(WorkspaceSwitch::Animation(Animation::new(
             self.clock.clone(),
-            gesture.current_idx,
-            new_idx as f64,
+            current_idx,
+            self.active_workspace_idx as f64,
             velocity,
             self.options.animations.workspace_switch.0,
         )));

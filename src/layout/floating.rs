@@ -1090,7 +1090,8 @@ impl<W: LayoutElement> FloatingSpace<W> {
         let active = self.active_window_id.clone();
         for (tile, tile_pos) in self.tiles_with_render_positions() {
             // Skip tiles belonging to a different render layer.
-            if layer.is_normal() == tile.is_moving_between_workspaces() {
+            if tile.window().is_pinned() || layer.is_normal() == tile.is_moving_between_workspaces()
+            {
                 continue;
             }
 
@@ -1142,6 +1143,63 @@ impl<W: LayoutElement> FloatingSpace<W> {
 
         let original_window_size = resize.original_window_size;
         let edges = resize.data.edges;
+
+        let idx = self.idx_of(window).unwrap();
+        let tile = &mut self.tiles[idx];
+        if tile.window().rules().preserve_aspect_ratio {
+            let width = original_window_size.w;
+            let height = original_window_size.h;
+            if width <= 0. || height <= 0. {
+                return true;
+            }
+
+            // Project the pointer offset onto the allowed line of motion of
+            // the dragged edge or corner.
+            let x = if edges.contains(ResizeEdge::LEFT) {
+                -width
+            } else if edges.contains(ResizeEdge::RIGHT) {
+                width
+            } else {
+                0.
+            };
+            let y = if edges.contains(ResizeEdge::TOP) {
+                -height
+            } else if edges.contains(ResizeEdge::BOTTOM) {
+                height
+            } else {
+                0.
+            };
+            let length_squared = x * x + y * y;
+            if length_squared == 0. {
+                return true;
+            }
+            let scale = 1. + (x * delta.x + y * delta.y) / length_squared;
+
+            let win = tile.window_mut();
+            let min = win.min_size();
+            let max = win.max_size();
+            let min_scale = (f64::from(min.w.max(1)) / width).max(f64::from(min.h.max(1)) / height);
+            let max_width = if max.w > 0 {
+                max.w.min(100_000)
+            } else {
+                100_000
+            };
+            let max_height = if max.h > 0 {
+                max.h.min(100_000)
+            } else {
+                100_000
+            };
+            let max_scale = (f64::from(max_width) / width).min(f64::from(max_height) / height);
+            if min_scale > max_scale {
+                return true;
+            }
+
+            let size = original_window_size.upscale(scale.clamp(min_scale, max_scale));
+            win.request_size_once(size.to_i32_round(), false);
+            tile.floating_preset_width_idx = None;
+            tile.floating_preset_height_idx = None;
+            return true;
+        }
 
         if edges.intersects(ResizeEdge::LEFT_RIGHT) {
             let mut dx = delta.x;

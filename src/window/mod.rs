@@ -76,6 +76,9 @@ pub struct ResolvedWindowRules {
     /// What to do on xdg-activation requests.
     pub on_xdg_activate: Option<OnXdgActivate>,
 
+    /// Whether the window should open pinned.
+    pub open_pinned: Option<bool>,
+
     /// Extra bound on the minimum window width.
     pub min_width: Option<u16>,
     /// Extra bound on the minimum window height.
@@ -84,6 +87,9 @@ pub struct ResolvedWindowRules {
     pub max_width: Option<u16>,
     /// Extra bound on the maximum window height.
     pub max_height: Option<u16>,
+
+    /// Whether mouse resizing should keep a floating window proportional.
+    pub preserve_aspect_ratio: bool,
 
     /// Focus ring overrides.
     pub focus_ring: BorderRule,
@@ -180,6 +186,13 @@ impl<'a> WindowRef<'a> {
         }
     }
 
+    pub fn is_pinned(self) -> bool {
+        match self {
+            WindowRef::Unmapped(_) => false,
+            WindowRef::Mapped(mapped) => mapped.is_pinned(),
+        }
+    }
+
     pub fn is_window_cast_target(self) -> bool {
         match self {
             WindowRef::Unmapped(_) => false,
@@ -270,6 +283,10 @@ impl ResolvedWindowRules {
                     resolved.on_xdg_activate = Some(x);
                 }
 
+                if let Some(x) = rule.open_pinned {
+                    resolved.open_pinned = Some(x);
+                }
+
                 if let Some(x) = rule.min_width {
                     resolved.min_width = Some(x);
                 }
@@ -281,6 +298,9 @@ impl ResolvedWindowRules {
                 }
                 if let Some(x) = rule.max_height {
                     resolved.max_height = Some(x);
+                }
+                if let Some(x) = rule.preserve_aspect_ratio {
+                    resolved.preserve_aspect_ratio = x;
                 }
 
                 resolved.focus_ring.merge_with(&rule.focus_ring);
@@ -454,6 +474,12 @@ fn window_matches(window: WindowRef, role: &XdgToplevelSurfaceRoleAttributes, m:
 
     if let Some(is_floating) = m.is_floating {
         if window.is_floating() != is_floating {
+            return false;
+        }
+    }
+
+    if let Some(is_pinned) = m.is_pinned {
+        if window.is_pinned() != is_pinned {
             return false;
         }
     }

@@ -2501,6 +2501,30 @@ impl State {
                     self.niri.queue_redraw_all();
                 }
             }
+            Action::ToggleWindowPinned => {
+                if let Some(mapped) = self
+                    .niri
+                    .layout
+                    .active_workspace_mut()
+                    .and_then(|w| w.active_window_mut())
+                {
+                    mapped.set_pinned(!mapped.is_pinned());
+                    // FIXME: granular
+                    self.niri.queue_redraw_all();
+                }
+            }
+            Action::ToggleWindowPinnedById(id) => {
+                let mapped = self
+                    .niri
+                    .layout
+                    .workspaces_mut()
+                    .find_map(|ws| ws.windows_mut().find(|w| w.id().get() == id));
+                if let Some(mapped) = mapped {
+                    mapped.set_pinned(!mapped.is_pinned());
+                    // FIXME: granular
+                    self.niri.queue_redraw_all();
+                }
+            }
             Action::MoveWindowToFloating => {
                 self.niri.layout.set_window_floating(None, true);
                 // FIXME: granular
@@ -3325,7 +3349,11 @@ impl State {
             self.niri.pointer_visibility = PointerVisibility::Visible;
             self.niri.tablet_cursor_location = None;
 
-            let is_overview_open = self.niri.layout.is_overview_open();
+            let is_overview_open = self.niri.layout.is_overview_open()
+                && !self
+                    .niri
+                    .window_under_cursor()
+                    .is_some_and(|window| window.is_floating() && window.is_pinned());
 
             if is_overview_open && !pointer.is_grabbed() && button == Some(MouseButton::Right) {
                 if let Some((output, ws)) = self.niri.workspace_under_cursor(true) {
