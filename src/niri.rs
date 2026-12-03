@@ -14,6 +14,7 @@ use _server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as 
 use anyhow::{bail, ensure, Context};
 use calloop::futures::Scheduler;
 use niri_config::debug::PreviewRender;
+use niri_config::gestures::HotCorners;
 use niri_config::{
     Config, FloatOrInt, Key, Modifiers, OutputName, TrackLayout, WarpMouseToFocusMode,
     WorkspaceReference, Xkb,
@@ -3054,14 +3055,21 @@ impl Niri {
         Some((output, pos_within_output))
     }
 
-    fn is_inside_hot_corner(&self, output: &Output, pos: Point<f64, Logical>) -> bool {
+    /// Returns the hot corner settings in effect for the given output.
+    ///
+    /// Per-output settings take precedence over the global `gestures { hot-corners {} }` block.
+    fn hot_corners_for_output(&self, output: &Output) -> HotCorners {
         let config = self.config.borrow();
-        let hot_corners = output
+        output
             .user_data()
             .get::<OutputName>()
             .and_then(|name| config.outputs.find(name))
             .and_then(|c| c.hot_corners)
-            .unwrap_or(config.gestures.hot_corners);
+            .unwrap_or(config.gestures.hot_corners)
+    }
+
+    fn is_inside_hot_corner(&self, output: &Output, pos: Point<f64, Logical>) -> bool {
+        let hot_corners = self.hot_corners_for_output(output);
 
         if hot_corners.off {
             return false;
@@ -3407,6 +3415,18 @@ impl Niri {
         // When rendering above the top layer, we put the regular monitor elements first.
         // Otherwise, we will render all layer-shell pop-ups and the top layer on top.
         if mon.render_above_top_layer() {
+            // Hot corners disable themselves over fullscreen windows, since those are usually
+            // games or videos where an accidental overview is disruptive. When the user opts in
+            // with `allow-over-fullscreen`, let the corner win over the fullscreen window:
+            // returning no surface clears the pointer focus, which is what the hot corner handling
+            // in the input code waits for.
+            if self.hot_corners_for_output(output).allow_over_fullscreen
+                && self.is_inside_hot_corner(output, pos_within_output)
+            {
+                rv.hot_corner = true;
+                return rv;
+            }
+
             under = under
                 .or_else(interactive_moved_window_under)
                 .or_else(window_under)

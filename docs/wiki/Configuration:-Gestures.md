@@ -112,4 +112,17 @@ gestures {
 }
 ```
 
+<sup>Since: 26.05 (unreleased)</sup> By default, hot corners disable themselves while a fullscreen window is focused, since fullscreen windows are usually videos or games where an accidental overview is disruptive.
+Set `allow-over-fullscreen` to keep the hot corners working over fullscreen windows as well.
+
+```kdl
+// Keep the top-left hot corner working over fullscreen videos and games.
+gestures {
+    hot-corners {
+        top-left
+        allow-over-fullscreen
+    }
+}
+```
+
 You can also customize hot corners per-output [in the output config](./Configuration:-Outputs.md#hot-corners).

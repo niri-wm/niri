@@ -1193,6 +1193,7 @@ mod tests {
                                 top_right: true,
                                 bottom_left: true,
                                 bottom_right: true,
+                                allow_over_fullscreen: false,
                             },
                         ),
                         layout: None,
@@ -1660,6 +1661,7 @@ mod tests {
                     top_right: false,
                     bottom_left: false,
                     bottom_right: false,
+                    allow_over_fullscreen: false,
                 },
             },
             overview: Overview {

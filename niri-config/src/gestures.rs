@@ -109,4 +109,10 @@ pub struct HotCorners {
     pub bottom_left: bool,
     #[knuffel(child)]
     pub bottom_right: bool,
+    /// Whether the hot corners should also trigger over fullscreen windows.
+    ///
+    /// Off by default: fullscreen windows are usually games or videos, where an accidental
+    /// overview is disruptive.
+    #[knuffel(child)]
+    pub allow_over_fullscreen: bool,
 }

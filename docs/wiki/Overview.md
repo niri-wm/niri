@@ -74,6 +74,18 @@ gestures {
 }
 ```
 
+Hot corners don't trigger over fullscreen windows by default, to keep games and videos from losing the pointer.
+To use the hot corner over fullscreen windows anyway, set `allow-over-fullscreen`:
+
+```kdl
+gestures {
+    hot-corners {
+        top-left
+        allow-over-fullscreen
+    }
+}
+```
+
 ### Backdrop customization
 
 Apart from setting a custom backdrop color like described above, you can also put a layer-shell wallpaper into the backdrop with a [layer rule](./Configuration:-Layer-Rules.md#place-within-backdrop), for example:
