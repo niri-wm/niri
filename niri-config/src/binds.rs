@@ -574,6 +574,10 @@ pub enum Action {
     #[knuffel(skip)]
     GlobalShortcutDeactivateAction(u32),
     #[knuffel(skip)]
+    HotkeyPress(u32),
+    #[knuffel(skip)]
+    HotkeyRelease(u32),
+    #[knuffel(skip)]
     ForceSendFrameCallbacks,
 
     // Doesn't look like knuffel allows gating on #[cfg(test)]...
