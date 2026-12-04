@@ -227,7 +227,7 @@ pub fn run_spawnserver() -> anyhow::Result<()> {
                     async_io::Timer::after(std::time::Duration::from_secs(5)).await;
                     bail!("timed out");
                 });
-                let scope = std::pin::pin!(systemd::scope_self(OsStr::new("spawn")));
+                let scope = std::pin::pin!(systemd::scope_self(None));
                 let future = futures_util::future::select(scope, timeout);
                 if let Err(err) = future.await.factor_first().0 {
                     eprintln!("spawnserver could not put itself into scope: {err:?}")
@@ -397,16 +397,39 @@ mod systemd {
 
     use super::*;
 
-    fn scope_name(name: &OsStr, pid: u32) -> String {
-        let name = Path::new(name).file_name().unwrap_or(name);
-        let mut scope_name = String::from("app-niri-");
-        for &c in name.as_bytes() {
-            if c.is_ascii_alphanumeric() || matches!(c, b':' | b'_' | b'.') {
-                scope_name.push(char::from(c));
-            } else {
-                let _ = write!(scope_name, "\\x{c:02x}");
+    fn scope_name(name: Option<&OsStr>, pid: u32) -> String {
+        // The systemd convention for application units is:
+        // app-<launcher>-<ApplicationID>-<RANDOM>.scope
+        // https://systemd.io/DESKTOP_ENVIRONMENTS/
+        //
+        // However, we're not tracking .desktop files, so we don't have an ApplicationID.
+        // Furthermore, currently we don't even have a binary name at the time of scope creation.
+        // So, we don't use the "app-" prefix to avoid confusing various smart logic.
+        //
+        // > It's a long-standing naming convention for graphical apps. Things like system monitor
+        // > tools would give them special treatment (showing app icon, grouping processes together,
+        // > etc), but also now systemd itself does certain things differently (like grouping all
+        // > instances of the app under one app-<appid>.slice for consistent resource limits)
+        // >
+        // > Because it's an existing convention, appd will piggy back off of it and track extra
+        // > info about the app, like permissions and so on
+        //
+        // https://fosstodon.org/@AdrianVovk/117726324704694737
+        let mut scope_name = String::from("niri-spawn");
+
+        if let Some(name) = name {
+            let name = Path::new(name).file_name().unwrap_or(name);
+            scope_name.push('-');
+
+            for &c in name.as_bytes() {
+                if c.is_ascii_alphanumeric() || matches!(c, b':' | b'_' | b'.') {
+                    scope_name.push(char::from(c));
+                } else {
+                    let _ = write!(scope_name, "\\x{c:02x}");
+                }
             }
         }
+
         let _ = write!(scope_name, "-{pid}.scope");
         scope_name
     }
@@ -417,7 +440,7 @@ mod systemd {
     /// from bringing down the compositor together with a misbehaving client.
     async fn start_systemd_scope(
         proxy: &zbus::Proxy<'_>,
-        name: &OsStr,
+        name: Option<&OsStr>,
         pid: u32,
     ) -> anyhow::Result<()> {
         use zbus::zvariant::{OwnedObjectPath, Value};
@@ -453,7 +476,7 @@ mod systemd {
         Ok(())
     }
 
-    pub(super) async fn scope_self(name: &OsStr) -> anyhow::Result<()> {
+    pub(super) async fn scope_self(name: Option<&OsStr>) -> anyhow::Result<()> {
         let conn = zbus::Connection::session()
             .await
             .context("error connecting to session bus")?;
