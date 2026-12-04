@@ -860,7 +860,7 @@ impl<W: LayoutElement> Workspace<W> {
         // If the window has a fixed size, or we're picking some fixed size, apply min and max
         // size. This is to ensure that a fixed-size window rule works on open, while still
         // allowing the window freedom to pick its default size otherwise.
-        let (min_size, max_size) = rules.apply_min_max_size(min_size, max_size);
+        let (min_size, max_size) = rules.apply_min_max_size(min_size, max_size, false);
         size.w = ensure_min_max_size_maybe_zero(size.w, min_size.w, max_size.w);
         // For scrolling (where height is > 0) only ensure fixed height, since at runtime scrolling
         // will only honor fixed height currently.
@@ -897,15 +897,15 @@ impl<W: LayoutElement> Workspace<W> {
                 let size = self.view_size.to_i32_round();
 
                 // We ignore the window's requested min/max here, but still apply our own.
-                let size = rules.apply_max_size(size);
-                let size = rules.apply_min_size(size);
+                let size = rules.apply_max_size(size, false);
+                let size = rules.apply_min_size(size, false);
                 state.size = Some(size);
             } else if state.states.contains(xdg_toplevel::State::Maximized) {
                 let size = self.working_area.size.to_i32_round();
 
                 // We ignore the window's requested min/max here, but still apply our own.
-                let size = rules.apply_max_size(size);
-                let size = rules.apply_min_size(size);
+                let size = rules.apply_max_size(size, false);
+                let size = rules.apply_min_size(size, false);
                 state.size = Some(size);
             } else {
                 let size =

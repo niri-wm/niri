@@ -349,8 +349,12 @@ impl ResolvedWindowRules {
         resolved
     }
 
-    pub fn apply_min_size(&self, min_size: Size<i32, Logical>) -> Size<i32, Logical> {
-        if self.ignore_client_size {
+    pub fn apply_min_size(
+        &self,
+        min_size: Size<i32, Logical>,
+        from_client: bool,
+    ) -> Size<i32, Logical> {
+        if from_client && self.ignore_client_size {
             return Size::new(
                 self.min_width.unwrap_or(0).into(),
                 self.min_height.unwrap_or(0).into(),
@@ -369,8 +373,12 @@ impl ResolvedWindowRules {
         size
     }
 
-    pub fn apply_max_size(&self, max_size: Size<i32, Logical>) -> Size<i32, Logical> {
-        if self.ignore_client_size {
+    pub fn apply_max_size(
+        &self,
+        max_size: Size<i32, Logical>,
+        from_client: bool,
+    ) -> Size<i32, Logical> {
+        if from_client && self.ignore_client_size {
             return Size::new(
                 self.max_width.unwrap_or(0).into(),
                 self.max_height.unwrap_or(0).into(),
@@ -401,9 +409,10 @@ impl ResolvedWindowRules {
         &self,
         min_size: Size<i32, Logical>,
         max_size: Size<i32, Logical>,
+        from_client: bool,
     ) -> (Size<i32, Logical>, Size<i32, Logical>) {
-        let min_size = self.apply_min_size(min_size);
-        let max_size = self.apply_max_size(max_size);
+        let min_size = self.apply_min_size(min_size, from_client);
+        let max_size = self.apply_max_size(max_size, from_client);
         (min_size, max_size)
     }
 
@@ -430,7 +439,7 @@ impl ResolvedWindowRules {
                 (min_size.h, max_size.h)
             }
         } else {
-            let (min_size, max_size) = self.apply_min_max_size(min_size, max_size);
+            let (min_size, max_size) = self.apply_min_max_size(min_size, max_size, true);
             (min_size.h, max_size.h)
         };
 
