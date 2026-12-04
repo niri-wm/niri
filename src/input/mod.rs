@@ -57,7 +57,7 @@ use crate::dbus::gnome_shell::GlobalShortcutsPortalBinds;
 use crate::layout::scrolling::ScrollDirection;
 use crate::layout::{ActivateWindow, LayoutElement as _};
 use crate::niri::{CastTarget, Niri, PointerVisibility, State};
-use crate::protocols::xx_hotkey::HeldInput;
+use crate::protocols::xx_hotkey::XxHotkeyManagerState;
 use crate::ui::mru::{WindowMru, WindowMruUi};
 use crate::ui::screenshot_ui::ScreenshotUi;
 use crate::utils::spawning::{spawn, spawn_sh};
@@ -716,6 +716,7 @@ impl State {
                         &config,
                         &this.niri.screenshot_ui,
                         &mut this.niri.window_mru_ui,
+                        &this.niri.xx_hotkey_state,
                         #[cfg(feature = "dbus")]
                         &this.niri.global_shortcuts_portal_binds,
                         this.niri.keyboard_focus.is_overview(),
@@ -739,20 +740,6 @@ impl State {
                         is_in_screenshot,
                     )
                 };
-
-                let hotkeys = &mut this.niri.xx_hotkey_state;
-                let hotkey_fired = if !pressed {
-                    hotkeys.on_release(HeldInput::Key(key_code), serial.into(), time.millis())
-                } else if !is_inhibiting_shortcuts && !is_locked {
-                    let xkb = keysym.xkb().lock().unwrap();
-                    hotkeys.on_key_press(&xkb, key_code, modifiers, serial.into(), time.millis())
-                } else {
-                    false
-                };
-
-                if hotkey_fired && matches!(res, ShouldInterceptResult::Forward) {
-                    return ShouldInterceptResult::InterceptOnly;
-                }
 
                 if res.should_forward() {
                     if pressed && this.handle_focus_on_type_in_overview(modified) {
@@ -2805,6 +2792,16 @@ impl State {
                     shell.deactivate_action(action, time, &mut self.niri.activation_state);
                 }
             }
+            Action::HotkeyPress(id) => {
+                let serial = SERIAL_COUNTER.next_serial();
+                let hotkeys = &mut self.niri.xx_hotkey_state;
+                hotkeys.press(id, serial.into(), time.millis());
+            }
+            Action::HotkeyRelease(id) => {
+                let serial = SERIAL_COUNTER.next_serial();
+                let hotkeys = &mut self.niri.xx_hotkey_state;
+                hotkeys.release(id, serial.into(), time.millis());
+            }
             Action::ForceSendFrameCallbacks => {
                 self.niri.force_send_frame_callbacks();
             }
@@ -3242,6 +3239,7 @@ impl State {
             &config,
             &self.niri.screenshot_ui,
             &mut self.niri.window_mru_ui,
+            &self.niri.xx_hotkey_state,
             #[cfg(feature = "dbus")]
             &self.niri.global_shortcuts_portal_binds,
             self.niri.keyboard_focus.is_overview(),
@@ -3269,20 +3267,9 @@ impl State {
         let mod_down = modifiers.contains(mod_key.to_modifiers());
 
         if ButtonState::Released == button_state {
-            let hotkey_released = self.niri.xx_hotkey_state.on_release(
-                HeldInput::Button(button_code),
-                serial.into(),
-                event.time().millis(),
-            );
-
             if let Some(bind) = self.niri.pending_mouse_release_binds.remove(&button_code) {
                 self.niri.suppressed_buttons.remove(&button_code);
                 self.handle_bind(bind, false, event.time());
-                return;
-            }
-
-            if hotkey_released {
-                self.niri.suppressed_buttons.remove(&button_code);
                 return;
             }
         }
@@ -3316,15 +3303,10 @@ impl State {
                 }
             }
 
-            let hotkey_fired = !self.niri.is_locked()
-                && self.niri.xx_hotkey_state.on_button_press(
-                    button_code,
-                    modifiers,
-                    serial.into(),
-                    event.time().millis(),
-                );
-
-            if is_mru_open || self.niri.mods_with_mouse_binds.contains(&modifiers) {
+            if is_mru_open
+                || self.niri.mods_with_mouse_binds.contains(&modifiers)
+                || self.niri.xx_hotkey_state.has_mouse_bind(modifiers)
+            {
                 if let Some(bind) = match button {
                     // Screenshot UI takes precedence over binds.
                     Some(MouseButton::Left) if self.niri.screenshot_ui.is_open() => None,
@@ -3353,10 +3335,6 @@ impl State {
                     }
                     return;
                 }
-            }
-
-            if hotkey_fired {
-                return;
             }
 
             // We received an event for the regular pointer, so show it now.
@@ -5414,6 +5392,26 @@ fn bind_matches_trigger(bind: &Bind, trigger: Trigger, mod_key: ModKey, mods: Mo
     required_modifiers == held_modifiers
 }
 
+/// Returns whether the config has a bind that takes precedence over a client bind with this key.
+pub fn is_bound_in_config(config: &Config, mod_key: ModKey, key: Key) -> bool {
+    let recent_windows = &config.recent_windows;
+    let mru_binds = recent_windows.on.then_some(recent_windows.binds.iter());
+    let mut binds = config.binds.0.iter().chain(mru_binds.into_iter().flatten());
+
+    match key.trigger {
+        Trigger::Keysym(keysym) => find_bind(
+            binds,
+            mod_key,
+            Some(keysym),
+            &[],
+            key.modifiers,
+            config.input.disable_power_key_handling,
+        )
+        .is_some(),
+        trigger => binds.any(|bind| bind_matches_trigger(bind, trigger, mod_key, key.modifiers)),
+    }
+}
+
 fn find_configured_switch_action(
     bindings: &SwitchBinds,
     switch: Switch,
@@ -6065,6 +6063,7 @@ fn make_binds_iter<'a>(
     config: &'a Config,
     screenshot_ui: &'a ScreenshotUi,
     mru: &'a mut WindowMruUi,
+    hotkeys: &'a XxHotkeyManagerState,
     #[cfg(feature = "dbus")] global_shortcuts: &'a GlobalShortcutsPortalBinds,
     overview_focused: bool,
     mods: Modifiers,
@@ -6097,7 +6096,8 @@ fn make_binds_iter<'a>(
         .chain(mru_open_binds)
         .chain(overview_binds);
 
-    // The GlobalShortcuts portal binds go last.
+    // Binds requested by clients go last: xx-hotkey, then the GlobalShortcuts portal.
+    let all_binds = all_binds.chain(hotkeys.binds());
     #[cfg(feature = "dbus")]
     let all_binds = all_binds.chain(global_shortcuts.binds());
 

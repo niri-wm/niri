@@ -147,9 +147,9 @@ use crate::input::pick_color_grab::PickColorGrab;
 use crate::input::scroll_swipe_gesture::ScrollSwipeGesture;
 use crate::input::scroll_tracker::ScrollTracker;
 use crate::input::{
-    apply_libinput_settings, mods_with_finger_scroll_binds, mods_with_horizontal_wheel_binds,
-    mods_with_mouse_binds, mods_with_tablet_stylus_binds, mods_with_vertical_wheel_binds,
-    TabletData,
+    apply_libinput_settings, is_bound_in_config, mods_with_finger_scroll_binds,
+    mods_with_horizontal_wheel_binds, mods_with_mouse_binds, mods_with_tablet_stylus_binds,
+    mods_with_vertical_wheel_binds, TabletData,
 };
 use crate::ipc::server::IpcServer;
 use crate::layer::mapped::LayerSurfaceRenderElement;
@@ -1860,6 +1860,10 @@ impl State {
                 .hotkey_overlay
                 .on_hotkey_config_updated(new_mod_key);
         }
+
+        self.niri
+            .xx_hotkey_state
+            .revoke_bound_by_compositor(|key| is_bound_in_config(&config, new_mod_key, key));
 
         if config.window_rules != old_config.window_rules {
             window_rules_changed = true;
