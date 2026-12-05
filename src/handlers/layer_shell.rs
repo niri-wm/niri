@@ -61,6 +61,12 @@ impl WlrLayerShellHandler for State {
             self.niri.mapped_layer_surfaces.remove(&layer);
             Some(output)
         } else {
+            // This might be a previously-mapped layer that got destroyed after its output.
+            // The Output object and its layer map may still be alive for a bit, but inert.
+            self.niri
+                .mapped_layer_surfaces
+                .retain(|l, _| *l.layer_surface() != surface);
+
             None
         };
         if let Some(output) = output {
