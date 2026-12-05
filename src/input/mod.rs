@@ -8,7 +8,7 @@ use calloop::RegistrationToken;
 use input::event::gesture::GestureEventCoordinates as _;
 use niri_config::{
     Action, Bind, Binds, BoundAction, Config, Key, ModKey, Modifiers, MruDirection, MruFilter,
-    MruScope, SwitchBinds, Trigger, WorkspaceReference,
+    MruScope, SwitchBinds, Trigger, WakeSource, WorkspaceReference,
 };
 use niri_ipc::LayoutSwitchTarget;
 use smithay::backend::input::{
@@ -189,7 +189,13 @@ impl State {
             }
         } else {
             // Power on monitors if they were off.
-            if should_activate_monitors(&event) {
+            let wake = wake_source(&event).is_some_and(|source| {
+                match self.niri.config.borrow().input.wake_monitors {
+                    None => true,
+                    Some(wake_monitors) => wake_monitors.allows(source),
+                }
+            });
+            if wake {
                 self.niri.activate_monitors(&mut self.backend);
 
                 // Notify the idle-notifier of activity only if we're also powering on the
@@ -5473,24 +5479,28 @@ fn modifiers_from_state(mods: ModifiersState) -> Modifiers {
     modifiers
 }
 
-fn should_activate_monitors<I: InputBackend>(event: &InputEvent<I>) -> bool {
+fn wake_source<I: InputBackend>(event: &InputEvent<I>) -> Option<WakeSource> {
     match event {
-        InputEvent::Keyboard { event } if event.state() == KeyState::Pressed => true,
-        InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed => true,
-        InputEvent::PointerMotion { .. }
-        | InputEvent::PointerMotionAbsolute { .. }
-        | InputEvent::PointerAxis { .. }
-        | InputEvent::GestureSwipeBegin { .. }
+        InputEvent::Keyboard { event } if event.state() == KeyState::Pressed => {
+            Some(WakeSource::Keyboard)
+        }
+        InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed => {
+            Some(WakeSource::PointerButton)
+        }
+        InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. } => {
+            Some(WakeSource::PointerMove)
+        }
+        InputEvent::PointerAxis { .. } => Some(WakeSource::PointerScroll),
+        InputEvent::GestureSwipeBegin { .. }
         | InputEvent::GesturePinchBegin { .. }
-        | InputEvent::GestureHoldBegin { .. }
-        | InputEvent::TouchDown { .. }
-        | InputEvent::TouchMotion { .. }
-        | InputEvent::TabletToolAxis { .. }
+        | InputEvent::GestureHoldBegin { .. } => Some(WakeSource::Gesture),
+        InputEvent::TouchDown { .. } | InputEvent::TouchMotion { .. } => Some(WakeSource::Touch),
+        InputEvent::TabletToolAxis { .. }
         | InputEvent::TabletToolProximity { .. }
         | InputEvent::TabletToolTip { .. }
-        | InputEvent::TabletToolButton { .. } => true,
+        | InputEvent::TabletToolButton { .. } => Some(WakeSource::Tablet),
         // Ignore events like device additions and removals, key releases, gesture ends.
-        _ => false,
+        _ => None,
     }
 }
 

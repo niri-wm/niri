@@ -103,6 +103,7 @@ input {
     }
 
     // disable-power-key-handling
+    // wake-monitors {}
     // warp-mouse-to-focus
     // focus-follows-mouse max-scroll-amount="0%"
     // workspace-auto-back-and-forth
@@ -311,6 +312,51 @@ Set this if you would like to configure the power button elsewhere (i.e. `logind
 ```kdl
 input {
     disable-power-key-handling
+}
+```
+
+#### `wake-monitors`
+
+<sup>Since: next release</sup>
+
+By default, when monitors are powered off (for example, with the `power-off-monitors` action), any input like moving the mouse or pressing a key powers them back on.
+
+Set this block to choose which input kinds power them back on. When it is set, only the listed kinds wake the monitors:
+
+- `keyboard`: key press
+- `pointer-button`: mouse button press
+- `pointer-move`: mouse movement
+- `pointer-scroll`: mouse scroll
+- `gesture`: touchpad gestures
+- `touch`: touchscreen
+- `tablet`: graphics tablet
+
+An empty block disables waking from input entirely.
+Then, the only way to power the monitors back on is the `power-on-monitors` action, for example bound to a key or invoked with `niri msg action power-on-monitors`.
+
+Keep in mind that other input keeps working normally while the monitors are off: keys will go to the focused window, and binds will trigger their actions.
+
+Wake on keys and clicks, but not mouse movement or scroll:
+
+```kdl
+input {
+    wake-monitors {
+        keyboard
+        pointer-button
+    }
+}
+```
+
+Never wake from input, only with the `power-on-monitors` action:
+
+```kdl
+input {
+    wake-monitors {}
+}
+
+binds {
+    Mod+Shift+P { power-off-monitors; }
+    Mod+Shift+O { power-on-monitors; }
 }
 ```
 
