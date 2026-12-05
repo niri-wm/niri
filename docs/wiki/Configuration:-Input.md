@@ -103,6 +103,8 @@ input {
     }
 
     // disable-power-key-handling
+    // disable-power-on-monitors-by-pointer-move
+    // disable-power-on-monitors-by-pointer-scroll
     // warp-mouse-to-focus
     // focus-follows-mouse max-scroll-amount="0%"
     // workspace-auto-back-and-forth
@@ -313,6 +315,30 @@ input {
     disable-power-key-handling
 }
 ```
+
+#### `disable-power-on-monitors-by-pointer-move`
+
+By default, niri will wake monitors (which, e.g., have been previously powered off through `niri msg action power-off-monitors`) when the mouse cursor is moved.
+This may result in undesirable monitor wake-ups.
+Use this setting to avoid turning the monitors on in response to pointer movements.
+
+```kdl
+input {
+    disable-power-on-monitors-by-pointer-move
+}
+```
+
+#### `disable-power-on-monitors-by-pointer-scroll`
+
+Similarly to the above, niri will wake monitors (which, e.g., have been previously powered off through `niri msg action power-off-monitors`) on scroll wheel events.
+Use this setting to avoid turning the monitors on in response to scroll events.
+
+```kdl
+input {
+    disable-power-on-monitors-by-pointer-scroll
+}
+```
+
 
 #### `warp-mouse-to-focus`
 

@@ -7,8 +7,8 @@ use calloop::timer::{TimeoutAction, Timer};
 use calloop::RegistrationToken;
 use input::event::gesture::GestureEventCoordinates as _;
 use niri_config::{
-    Action, Bind, Binds, BoundAction, Config, Key, ModKey, Modifiers, MruDirection, MruFilter,
-    MruScope, SwitchBinds, Trigger, WorkspaceReference,
+    Action, Bind, Binds, BoundAction, Config, Input, Key, ModKey, Modifiers, MruDirection,
+    MruFilter, MruScope, SwitchBinds, Trigger, WorkspaceReference,
 };
 use niri_ipc::LayoutSwitchTarget;
 use smithay::backend::input::{
@@ -189,7 +189,7 @@ impl State {
             }
         } else {
             // Power on monitors if they were off.
-            if should_activate_monitors(&event) {
+            if should_activate_monitors(&self.niri.config.borrow().input, &event) {
                 self.niri.activate_monitors(&mut self.backend);
 
                 // Notify the idle-notifier of activity only if we're also powering on the
@@ -5473,14 +5473,21 @@ fn modifiers_from_state(mods: ModifiersState) -> Modifiers {
     modifiers
 }
 
-fn should_activate_monitors<I: InputBackend>(event: &InputEvent<I>) -> bool {
+fn should_activate_monitors<I: InputBackend>(input_config: &Input, event: &InputEvent<I>) -> bool {
     match event {
         InputEvent::Keyboard { event } if event.state() == KeyState::Pressed => true,
         InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed => true,
-        InputEvent::PointerMotion { .. }
-        | InputEvent::PointerMotionAbsolute { .. }
-        | InputEvent::PointerAxis { .. }
-        | InputEvent::GestureSwipeBegin { .. }
+        InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. }
+            if !input_config.disable_power_on_monitors_by_pointer_move =>
+        {
+            true
+        }
+        InputEvent::PointerAxis { .. }
+            if !input_config.disable_power_on_monitors_by_pointer_scroll =>
+        {
+            true
+        }
+        InputEvent::GestureSwipeBegin { .. }
         | InputEvent::GesturePinchBegin { .. }
         | InputEvent::GestureHoldBegin { .. }
         | InputEvent::TouchDown { .. }
@@ -5489,7 +5496,8 @@ fn should_activate_monitors<I: InputBackend>(event: &InputEvent<I>) -> bool {
         | InputEvent::TabletToolProximity { .. }
         | InputEvent::TabletToolTip { .. }
         | InputEvent::TabletToolButton { .. } => true,
-        // Ignore events like device additions and removals, key releases, gesture ends.
+        // Ignore events like device additions and removals, key releases,
+        // gesture ends, or events ignored through the input config.
         _ => false,
     }
 }
