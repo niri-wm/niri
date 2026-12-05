@@ -147,9 +147,9 @@ use crate::input::pick_color_grab::PickColorGrab;
 use crate::input::scroll_swipe_gesture::ScrollSwipeGesture;
 use crate::input::scroll_tracker::ScrollTracker;
 use crate::input::{
-    apply_libinput_settings, mods_with_finger_scroll_binds, mods_with_horizontal_wheel_binds,
-    mods_with_mouse_binds, mods_with_tablet_stylus_binds, mods_with_vertical_wheel_binds,
-    TabletData,
+    apply_libinput_settings, is_bound_in_config, mods_with_finger_scroll_binds,
+    mods_with_horizontal_wheel_binds, mods_with_mouse_binds, mods_with_tablet_stylus_binds,
+    mods_with_vertical_wheel_binds, TabletData,
 };
 use crate::ipc::server::IpcServer;
 use crate::layer::mapped::LayerSurfaceRenderElement;
@@ -166,6 +166,7 @@ use crate::protocols::gamma_control::GammaControlManagerState;
 use crate::protocols::mutter_x11_interop::MutterX11InteropManagerState;
 use crate::protocols::output_management::OutputManagementManagerState;
 use crate::protocols::screencopy::{Screencopy, ScreencopyManagerState};
+use crate::protocols::xx_hotkey::XxHotkeyManagerState;
 use crate::render_helpers::blur::BlurOptions;
 use crate::render_helpers::debug::push_opaque_regions;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
@@ -352,6 +353,7 @@ pub struct Niri {
     pub gamma_control_manager_state: GammaControlManagerState,
     pub activation_state: XdgActivationState,
     pub mutter_x11_interop_state: MutterX11InteropManagerState,
+    pub xx_hotkey_state: XxHotkeyManagerState,
 
     // This will not work as is outside of tests, so it is gated with #[cfg(test)] for now. In
     // particular, shaders will need to learn about the single pixel buffer. Also, it must be
@@ -1868,6 +1870,10 @@ impl State {
                 .on_hotkey_config_updated(new_mod_key);
         }
 
+        self.niri
+            .xx_hotkey_state
+            .revoke_bound_by_compositor(|key| is_bound_in_config(&config, new_mod_key, key));
+
         if config.window_rules != old_config.window_rules {
             window_rules_changed = true;
         }
@@ -2769,6 +2775,8 @@ impl Niri {
         let mutter_x11_interop_state =
             MutterX11InteropManagerState::new::<State, _>(&display_handle, move |_| true);
 
+        let xx_hotkey_state = XxHotkeyManagerState::new::<State, _>(&display_handle, move |_| true);
+
         #[cfg(test)]
         let single_pixel_buffer_state = SinglePixelBufferState::new::<State>(&display_handle);
 
@@ -2997,6 +3005,7 @@ impl Niri {
             gamma_control_manager_state,
             activation_state,
             mutter_x11_interop_state,
+            xx_hotkey_state,
             #[cfg(test)]
             single_pixel_buffer_state,
 

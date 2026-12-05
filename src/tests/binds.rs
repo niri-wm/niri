@@ -3,11 +3,13 @@ use std::fmt::Write as _;
 use insta::assert_snapshot;
 use niri_config::{Action, BoundAction, Config};
 use smithay::backend::input::{InputEvent, InputTime, KeyState, Keycode};
+use smithay::input::keyboard::keysyms::{KEY_Shift_L, KEY_Super_L, KEY_q, KEY_KP_1};
 use smithay::input::keyboard::xkb::Keymap;
 use wayland_client::protocol::wl_pointer;
 use wayland_client::protocol::wl_surface::WlSurface;
 
-use crate::tests::client::ClientId;
+use crate::protocols::raw::xx_hotkey::v1::client::xx_hotkey_manager_v1::Modifiers as HotkeyModifiers;
+use crate::tests::client::{ClientId, State};
 use crate::tests::fixture::Fixture;
 use crate::tests::test_input_backend::{TestInputBackend, TestKeyboardKeyEvent};
 
@@ -216,6 +218,10 @@ fn run_f(f: &mut Fixture, id: ClientId, surface: &WlSurface, input: &str) -> Str
         let diff = f.niri().test_action_count - prev;
         for _ in 0..diff {
             let _ = writeln!(&mut rv, "    niri test-action");
+        }
+
+        for event in f.client(id).state.recent_hotkey_events() {
+            let _ = writeln!(&mut rv, "    hotkey {event}");
         }
 
         for event in f.client(id).state.recent_keyboard_events(surface) {
@@ -2472,4 +2478,313 @@ fn redundant_modifier_binds() {
         run("binds { Alt+Q { release { close-window; }; }; }", input),
         run("binds { Alt+Alt+Q { release { close-window; }; }; }", input)
     );
+}
+
+fn run_hotkeys<T>(config: &str, bind: impl FnOnce(&State) -> T, input: &str) -> String {
+    let (mut f, id, surface) = set_up(config);
+
+    // Keep the hotkeys bound until the end.
+    let _hotkeys = bind(&f.client(id).state);
+    f.roundtrip(id);
+
+    let mut rv = String::new();
+    for event in f.client(id).state.recent_hotkey_events() {
+        let _ = writeln!(&mut rv, "hotkey {event}");
+    }
+
+    rv + &run_f(&mut f, id, &surface, input)
+}
+
+fn run_hotkey(keysym: u32, modifiers: HotkeyModifiers, input: &str) -> String {
+    run_hotkeys("", |state| state.bind_key_hotkey(keysym, modifiers), input)
+}
+
+#[test]
+fn hotkey_key() {
+    // A regular key consumes its press and release.
+    assert_snapshot!(run_hotkey(KEY_q, HotkeyModifiers::Super, "+LWIN +LatQ -LatQ -LWIN"), @"
+    hotkey bound
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    +AD01  24 XK_q
+        hotkey triggered
+    -AD01  24 XK_q
+        hotkey released
+    -LWIN 133 XK_Super_L
+        surface key released: 125
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    ");
+}
+
+#[test]
+fn hotkey_modifier_tap() {
+    // A tap fires on release and isn't consumed.
+    assert_snapshot!(run_hotkey(KEY_Super_L, HotkeyModifiers::empty(), "+LWIN -LWIN"), @"
+    hotkey bound
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    -LWIN 133 XK_Super_L
+        hotkey triggered
+        hotkey released
+        surface key released: 125
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    ");
+
+    // Any other input in between cancels the tap.
+    assert_snapshot!(run_hotkey(KEY_Super_L, HotkeyModifiers::empty(), "+LWIN +LatQ -LatQ -LWIN"), @"
+    hotkey bound
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    +AD01  24 XK_q
+        surface key pressed: 16
+    -AD01  24 XK_q
+        surface key released: 16
+    -LWIN 133 XK_Super_L
+        surface key released: 125
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    ");
+    assert_snapshot!(run_hotkey(KEY_Super_L, HotkeyModifiers::empty(), "+LWIN +MouseLeft -MouseLeft -LWIN"), @"
+    hotkey bound
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    +MouseLeft
+    -MouseLeft
+    -LWIN 133 XK_Super_L
+        surface key released: 125
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    ");
+    assert_snapshot!(run_hotkey(KEY_Super_L, HotkeyModifiers::empty(), "+LWIN WheelScrollDown -LWIN"), @"
+    hotkey bound
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    WheelScrollDown
+    -LWIN 133 XK_Super_L
+        surface key released: 125
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    ");
+
+    // The modifiers are matched exactly, as the state before the key press.
+    assert_snapshot!(run_hotkey(KEY_Super_L, HotkeyModifiers::empty(), "+LFSH +LWIN -LWIN -LFSH"), @"
+    hotkey bound
+    +LFSH  50 XK_Shift_L
+        surface key pressed: 42
+        surface modifiers: depressed=1, latched=0, locked=0, group=0
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=65, latched=0, locked=0, group=0
+    -LWIN 133 XK_Super_L
+        surface key released: 125
+        surface modifiers: depressed=1, latched=0, locked=0, group=0
+    -LFSH  50 XK_Shift_L
+        surface key released: 42
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    ");
+    assert_snapshot!(run_hotkey(KEY_Shift_L, HotkeyModifiers::Ctrl, "+LFSH -LFSH +LCTL +LFSH -LFSH -LCTL"), @"
+    hotkey bound
+    +LFSH  50 XK_Shift_L
+        surface key pressed: 42
+        surface modifiers: depressed=1, latched=0, locked=0, group=0
+    -LFSH  50 XK_Shift_L
+        surface key released: 42
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    +LCTL  37 XK_Control_L
+        surface key pressed: 29
+        surface modifiers: depressed=4, latched=0, locked=0, group=0
+    +LFSH  50 XK_Shift_L
+        surface key pressed: 42
+        surface modifiers: depressed=5, latched=0, locked=0, group=0
+    -LFSH  50 XK_Shift_L
+        hotkey triggered
+        hotkey released
+        surface key released: 42
+        surface modifiers: depressed=4, latched=0, locked=0, group=0
+    -LCTL  37 XK_Control_L
+        surface key released: 29
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    ");
+
+    // Like release binds, only presses cancel the tap.
+    assert_snapshot!(run_hotkey(KEY_Shift_L, HotkeyModifiers::Ctrl, "+LCTL +LFSH -LCTL -LFSH"), @"
+    hotkey bound
+    +LCTL  37 XK_Control_L
+        surface key pressed: 29
+        surface modifiers: depressed=4, latched=0, locked=0, group=0
+    +LFSH  50 XK_Shift_L
+        surface key pressed: 42
+        surface modifiers: depressed=5, latched=0, locked=0, group=0
+    -LCTL  37 XK_Control_L
+        surface key released: 29
+        surface modifiers: depressed=1, latched=0, locked=0, group=0
+    -LFSH  50 XK_Shift_L
+        hotkey triggered
+        hotkey released
+        surface key released: 42
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    ");
+}
+
+#[test]
+fn hotkey_button() {
+    // A button fires with its exact modifiers only.
+    let bind = |state: &State| state.bind_button_hotkey(0x110, HotkeyModifiers::Super);
+    assert_snapshot!(run_hotkeys("", bind, "+LWIN +MouseLeft -MouseLeft -LWIN +MouseLeft -MouseLeft"), @"
+    hotkey bound
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    +MouseLeft
+        hotkey triggered
+    -MouseLeft
+        hotkey released
+    -LWIN 133 XK_Super_L
+        surface key released: 125
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    +MouseLeft
+    -MouseLeft
+    ");
+
+    // The auxiliary buttons don't need modifiers.
+    let bind = |state: &State| state.bind_button_hotkey(0x113, HotkeyModifiers::empty());
+    assert_snapshot!(run_hotkeys("", bind, "+MouseBack -MouseBack"), @"
+    hotkey bound
+    +MouseBack
+        hotkey triggered
+    -MouseBack
+        hotkey released
+    ");
+
+    let bind = |state: &State| state.bind_button_hotkey(0x110, HotkeyModifiers::empty());
+    assert_snapshot!(run_hotkeys("", bind, "+MouseLeft -MouseLeft"), @"
+    hotkey denied: Ctrl, Alt or Super is required for the left, right and middle mouse buttons
+    +MouseLeft
+    -MouseLeft
+    ");
+}
+
+#[test]
+fn hotkey_keypad() {
+    // Num Lock doesn't affect the match.
+    assert_snapshot!(run_hotkey(KEY_KP_1, HotkeyModifiers::empty(), "+KP1 -KP1 +NMLK -NMLK +KP1 -KP1"), @"
+    hotkey bound
+    +KP1  87 XK_KP_End
+        hotkey triggered
+    -KP1  87 XK_KP_End
+        hotkey released
+    +NMLK  77 XK_Num_Lock
+        surface key pressed: 69
+        surface modifiers: depressed=16, latched=0, locked=16, group=0
+    -NMLK  77 XK_Num_Lock
+        surface key released: 69
+        surface modifiers: depressed=0, latched=0, locked=16, group=0
+    +KP1  87 XK_KP_1
+        hotkey triggered
+    -KP1  87 XK_KP_1
+        hotkey released
+    ");
+}
+
+#[test]
+fn hotkey_shared_trigger() {
+    // Every hotkey bound to the trigger fires.
+    let bind = |state: &State| {
+        [
+            state.bind_key_hotkey(KEY_q, HotkeyModifiers::Super),
+            state.bind_key_hotkey(KEY_q, HotkeyModifiers::Super),
+        ]
+    };
+    assert_snapshot!(run_hotkeys("", bind, "+LWIN +LatQ -LWIN -LatQ"), @"
+    hotkey bound
+    hotkey bound
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    +AD01  24 XK_q
+        hotkey triggered
+        hotkey triggered
+    -LWIN 133 XK_Super_L
+        surface key released: 125
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    -AD01  24 XK_q
+        hotkey released
+        hotkey released
+    ");
+}
+
+#[test]
+fn hotkey_denied_by_config_bind() {
+    let bind = |state: &State| state.bind_key_hotkey(KEY_q, HotkeyModifiers::Super);
+    assert_snapshot!(run_hotkeys("binds { Mod+Q { close-window; }; }", bind, "+LWIN +LatQ -LatQ -LWIN"), @"
+    hotkey denied: This shortcut is already bound by niri
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    +AD01  24 XK_q
+        niri test-action
+    -AD01  24 XK_q
+    -LWIN 133 XK_Super_L
+        surface key released: 125
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    ");
+
+    let bind = |state: &State| state.bind_key_hotkey(KEY_Super_L, HotkeyModifiers::empty());
+    assert_snapshot!(run_hotkeys("binds { Mod { release { close-window; }; }; }", bind, "+LWIN -LWIN"), @"
+    hotkey denied: This shortcut is already bound by niri
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    -LWIN 133 XK_Super_L
+        niri test-action
+        surface key released: 125
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    ");
+
+    let bind = |state: &State| state.bind_button_hotkey(0x110, HotkeyModifiers::Super);
+    assert_snapshot!(run_hotkeys("binds { Mod+MouseLeft { close-window; }; }", bind, ""), @"
+    hotkey denied: This shortcut is already bound by niri
+    ");
+}
+
+#[test]
+fn hotkey_revoked_by_config_reload() {
+    let (mut f, id, surface) = set_up("");
+    let _hotkey = f
+        .client(id)
+        .state
+        .bind_key_hotkey(KEY_q, HotkeyModifiers::Super);
+    f.roundtrip(id);
+
+    let mut reload = |config: &str| {
+        let config = Config::parse_mem(config).unwrap();
+        f.niri_state().reload_config(Ok(config));
+    };
+    reload("binds { Mod+Q { close-window; }; }");
+    // The hotkey doesn't come back when the config stops binding its trigger.
+    reload("");
+    f.roundtrip(id);
+
+    let mut rv = String::new();
+    for event in f.client(id).state.recent_hotkey_events() {
+        let _ = writeln!(&mut rv, "hotkey {event}");
+    }
+    rv += &run_f(&mut f, id, &surface, "+LWIN +LatQ -LatQ -LWIN");
+
+    assert_snapshot!(rv, @"
+    hotkey bound
+    hotkey revoked: This shortcut is now bound by niri
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    +AD01  24 XK_q
+        surface key pressed: 16
+    -AD01  24 XK_q
+        surface key released: 16
+    -LWIN 133 XK_Super_L
+        surface key released: 125
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    ");
 }
