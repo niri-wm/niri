@@ -324,11 +324,11 @@ where
 fn make_bind(key: Key, id: u32) -> Bind {
     let action = if is_tap(key) {
         // A release bind is what a tap is: it passes the key through, and other presses cancel it.
-        BoundAction::Release(Action::HotkeyRelease(id))
+        BoundAction::Release(Action::XxHotkeyRelease(id))
     } else {
         BoundAction::Both {
-            press: Action::HotkeyPress(id),
-            release: Action::HotkeyRelease(id),
+            press: Action::XxHotkeyPress(id),
+            release: Action::XxHotkeyRelease(id),
         }
     };
 

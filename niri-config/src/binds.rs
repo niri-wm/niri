@@ -574,9 +574,9 @@ pub enum Action {
     #[knuffel(skip)]
     GlobalShortcutDeactivateAction(u32),
     #[knuffel(skip)]
-    HotkeyPress(u32),
+    XxHotkeyPress(u32),
     #[knuffel(skip)]
-    HotkeyRelease(u32),
+    XxHotkeyRelease(u32),
     #[knuffel(skip)]
     ForceSendFrameCallbacks,
 

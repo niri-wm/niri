@@ -2792,12 +2792,12 @@ impl State {
                     shell.deactivate_action(action, time, &mut self.niri.activation_state);
                 }
             }
-            Action::HotkeyPress(id) => {
+            Action::XxHotkeyPress(id) => {
                 let serial = SERIAL_COUNTER.next_serial();
                 let hotkeys = &mut self.niri.xx_hotkey_state;
                 hotkeys.press(id, serial.into(), time.millis());
             }
-            Action::HotkeyRelease(id) => {
+            Action::XxHotkeyRelease(id) => {
                 let serial = SERIAL_COUNTER.next_serial();
                 let hotkeys = &mut self.niri.xx_hotkey_state;
                 hotkeys.release(id, serial.into(), time.millis());
