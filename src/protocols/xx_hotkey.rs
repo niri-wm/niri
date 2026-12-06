@@ -296,6 +296,9 @@ where
                 }
 
                 let state = state.xx_hotkey_manager_state();
+
+                // If this ever wraps around and shadows an existing hotkey, it won't really break
+                // anything, this new hotkey just won't be able to trigger.
                 let id = state.next_id;
                 state.next_id = state.next_id.wrapping_add(1);
 
