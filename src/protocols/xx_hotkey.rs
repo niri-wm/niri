@@ -241,9 +241,13 @@ where
             // We only have one seat.
             xx_hotkey_v1::Request::SetSeat { .. } => (),
             xx_hotkey_v1::Request::SetKeyTrigger { keysym, modifiers } => {
-                let modifiers = parse_modifiers(modifiers.into());
-                let Some(modifiers) = modifiers.filter(|_| keysym != keysyms::KEY_NoSymbol) else {
+                if keysym == keysyms::KEY_NoSymbol {
                     resource.post_error(xx_hotkey_v1::Error::InvalidTrigger, "invalid trigger");
+                    return;
+                }
+
+                let Some(modifiers) = parse_modifiers(modifiers.into()) else {
+                    resource.post_error(xx_hotkey_v1::Error::InvalidTrigger, "invalid trigger modifiers");
                     return;
                 };
 
@@ -254,7 +258,7 @@ where
             }
             xx_hotkey_v1::Request::SetButtonTrigger { button, modifiers } => {
                 let Some(modifiers) = parse_modifiers(modifiers.into()) else {
-                    resource.post_error(xx_hotkey_v1::Error::InvalidTrigger, "invalid trigger");
+                    resource.post_error(xx_hotkey_v1::Error::InvalidTrigger, "invalid trigger modifiers");
                     return;
                 };
 
