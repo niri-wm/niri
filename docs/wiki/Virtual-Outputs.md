@@ -150,6 +150,8 @@ just have no _local_ input.
 This section is mostly about _local_ kernel input devices. If you’re using a remote client that
 injects input over Wayland (like wayvnc), niri doesn’t need access to `/dev/input` for that.
 
+If you use touch input with a virtual output alongside physical monitors, you can set `map-to-output` or `map-to-focused-output` under `input { touch { ... } }` in `config.kdl`.
+
 ## Using with wayvnc
 
 [wayvnc](https://github.com/any1/wayvnc) is a VNC server for wlroots-based Wayland compositors. It forwards keyboard and pointer input from VNC clients to the compositor using Wayland “virtual input” protocols (virtual keyboard + virtual pointer). This means you can have working remote input even if the headless niri process can’t open `/dev/input/event*`.
