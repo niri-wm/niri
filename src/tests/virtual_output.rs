@@ -331,3 +331,46 @@ fn virtual_output_redraw_waits_for_virtual_vblank() {
         );
     }
 }
+
+#[test]
+fn touch_input_map_to_focused_output_targets_virtual_output() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+
+    let first = f
+        .niri()
+        .global_space
+        .outputs()
+        .next()
+        .unwrap()
+        .clone();
+
+    let name = {
+        let state = f.niri_state();
+        state
+            .backend
+            .create_virtual_output(
+                &mut state.niri,
+                Some(1920),
+                Some(1080),
+                Some(60),
+                Some("virt".to_owned()),
+            )
+            .unwrap()
+    };
+
+    let virt = f
+        .niri()
+        .global_space
+        .outputs()
+        .find(|o| o.name() == name)
+        .unwrap()
+        .clone();
+
+    f.niri().layout.focus_output(&virt);
+
+    assert_eq!(f.niri().output_for_touch().unwrap().clone(), first);
+
+    f.niri().config.borrow_mut().input.touch.map_to_focused_output = true;
+    assert_eq!(f.niri().output_for_touch().unwrap().clone(), virt);
+}
