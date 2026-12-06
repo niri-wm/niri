@@ -5449,26 +5449,6 @@ fn bind_matches_trigger(bind: &Bind, trigger: Trigger, mod_key: ModKey, mods: Mo
     required_modifiers == held_modifiers
 }
 
-/// Returns whether the config has a bind that takes precedence over a client bind with this key.
-pub fn is_bound_in_config(config: &Config, mod_key: ModKey, key: Key) -> bool {
-    let recent_windows = &config.recent_windows;
-    let mru_binds = recent_windows.on.then_some(recent_windows.binds.iter());
-    let mut binds = config.binds.0.iter().chain(mru_binds.into_iter().flatten());
-
-    match key.trigger {
-        Trigger::Keysym(keysym) => find_bind(
-            binds,
-            mod_key,
-            Some(keysym),
-            &[],
-            key.modifiers,
-            config.input.disable_power_key_handling,
-        )
-        .is_some(),
-        trigger => binds.any(|bind| bind_matches_trigger(bind, trigger, mod_key, key.modifiers)),
-    }
-}
-
 fn find_configured_switch_action(
     bindings: &SwitchBinds,
     switch: Switch,
@@ -6159,6 +6139,26 @@ fn make_binds_iter<'a>(
     let all_binds = all_binds.chain(global_shortcuts.binds());
 
     all_binds
+}
+
+/// Returns whether the config has a bind that takes precedence over a client bind with this key.
+pub fn is_bound_in_config(config: &Config, mod_key: ModKey, key: Key) -> bool {
+    let recent_windows = &config.recent_windows;
+    let mru_binds = recent_windows.on.then_some(recent_windows.binds.iter());
+    let mut binds = config.binds.0.iter().chain(mru_binds.into_iter().flatten());
+
+    match key.trigger {
+        Trigger::Keysym(keysym) => find_bind(
+            binds,
+            mod_key,
+            Some(keysym),
+            &[],
+            key.modifiers,
+            config.input.disable_power_key_handling,
+        )
+        .is_some(),
+        trigger => binds.any(|bind| bind_matches_trigger(bind, trigger, mod_key, key.modifiers)),
+    }
 }
 
 #[cfg(test)]
