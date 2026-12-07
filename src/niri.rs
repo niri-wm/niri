@@ -1795,9 +1795,11 @@ impl State {
 
         // Reload the cursor.
         if config.cursor != old_config.cursor {
-            self.niri
-                .cursor_manager
-                .reload(&config.cursor.xcursor_theme, config.cursor.xcursor_size);
+            self.niri.cursor_manager.reload(
+                &config.cursor.xcursor_theme,
+                config.cursor.xcursor_size,
+                config.cursor.trail,
+            );
             self.niri.cursor_texture_cache.clear();
         }
 
@@ -2801,8 +2803,11 @@ impl Niri {
         seat.add_pointer();
 
         let cursor_shape_manager_state = CursorShapeManagerState::new::<State>(&display_handle);
-        let cursor_manager =
-            CursorManager::new(&config_.cursor.xcursor_theme, config_.cursor.xcursor_size);
+        let cursor_manager = CursorManager::new(
+            &config_.cursor.xcursor_theme,
+            config_.cursor.xcursor_size,
+            config_.cursor.trail,
+        );
 
         let mod_key = backend.mod_key(&config.borrow());
         let mods_with_mouse_binds = mods_with_mouse_binds(mod_key, &config_.binds);
@@ -4228,10 +4233,12 @@ impl Niri {
         let output_pos = self.global_space.output_geometry(output).unwrap().loc;
 
         // Check whether we need to draw the tablet cursor or the regular cursor.
-        let pointer_pos = self
+        // Kept in global (output-independent) space too, since the trail history is shared
+        // across outputs and converted to each output's local space when rendered.
+        let pointer_pos_global = self
             .tablet_cursor_location
             .unwrap_or_else(|| self.seat.get_pointer().unwrap().current_location());
-        let pointer_pos = pointer_pos - output_pos.to_f64();
+        let pointer_pos = pointer_pos_global - output_pos.to_f64();
 
         // Get the render cursor to draw.
         let cursor_scale = output_scale.integer_scale();
@@ -4260,25 +4267,40 @@ impl Niri {
                 scale,
                 cursor,
             } => {
-                let (idx, frame) = cursor.frame(self.start_time.elapsed().as_millis() as u32);
+                let now = self.start_time.elapsed();
+                let (idx, frame) = cursor.frame(now.as_millis() as u32);
                 let hotspot = XCursor::hotspot(frame).to_logical(scale);
-                let pointer_pos =
-                    (pointer_pos - hotspot.to_f64()).to_physical_precise_round(output_scale);
-
                 let texture = self.cursor_texture_cache.get(icon, scale, &cursor, idx);
-                match MemoryRenderBufferRenderElement::from_buffer(
-                    renderer,
-                    pointer_pos,
-                    &texture,
-                    None,
-                    None,
-                    None,
-                    Kind::Cursor,
-                ) {
-                    Ok(element) => push(element.into()),
-                    Err(err) => {
-                        warn!("error importing a cursor texture: {err:?}");
-                    }
+
+                if self.cursor_manager.trail_enabled() {
+                    self.cursor_manager
+                        .record_trail_sample(now, pointer_pos_global);
+                }
+
+                let mut push_cursor_copy =
+                    |renderer: &mut R, pos: Point<f64, Logical>, alpha: Option<f32>, trail: &str| {
+                        let pos =
+                            (pos - hotspot.to_f64()).to_physical_precise_round(output_scale);
+                        match MemoryRenderBufferRenderElement::from_buffer(
+                            renderer,
+                            pos,
+                            &texture,
+                            alpha,
+                            None,
+                            None,
+                            Kind::Cursor,
+                        ) {
+                            Ok(element) => push(element.into()),
+                            Err(err) => warn!("error importing a cursor {trail}texture: {err:?}"),
+                        }
+                    };
+
+                push_cursor_copy(renderer, pointer_pos, None, "");
+
+                // Fading afterimages behind the live cursor, newest (most opaque) first.
+                for (alpha, trail_pos_global) in self.cursor_manager.trail_positions(now) {
+                    let trail_pos = trail_pos_global - output_pos.to_f64();
+                    push_cursor_copy(renderer, trail_pos, Some(alpha), "trail ");
                 }
             }
         }
@@ -5265,6 +5287,11 @@ impl Niri {
             state.unfinished_animations_remain |= self
                 .cursor_manager
                 .is_current_cursor_animated(output.current_scale().integer_scale());
+
+            // Also keep redrawing while the cursor trail has unfaded samples left, so it
+            // animates to completion even after the cursor stops moving (nothing else would
+            // damage the output and schedule another redraw otherwise).
+            state.unfinished_animations_remain |= self.cursor_manager.has_pending_trail();
 
             // Also check layer surfaces.
             if !state.unfinished_animations_remain {

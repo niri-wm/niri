@@ -1,9 +1,10 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs::File;
 use std::io::Read;
 use std::rc::Rc;
+use std::time::Duration;
 
 use anyhow::{anyhow, Context};
 use smithay::backend::allocator::Fourcc;
@@ -20,15 +21,27 @@ static FALLBACK_CURSOR_DATA: &[u8] = include_bytes!("../resources/cursor.rgba");
 
 type XCursorCache = HashMap<(CursorIcon, i32), Option<Rc<XCursor>>>;
 
+/// How far back the trail reaches.
+const TRAIL_DURATION: Duration = Duration::from_millis(95);
+/// Opacity of the freshest trail copy; fades quadratically to 0 at `TRAIL_DURATION`.
+const TRAIL_MAX_ALPHA: f32 = 0.45;
+/// Safety cap on history length, in case of a stalled clock or a burst of redraws.
+const TRAIL_MAX_SAMPLES: usize = 64;
+/// Copies rendered across `TRAIL_DURATION`, independent of the output's redraw rate.
+const TRAIL_COPY_COUNT: usize = 20;
+
 pub struct CursorManager {
     theme: CursorTheme,
     size: u8,
     current_cursor: CursorImageStatus,
     named_cursor_cache: RefCell<XCursorCache>,
+    trail_enabled: bool,
+    /// Recent (timestamp, global position) samples used to draw the trail, newest last.
+    trail_history: RefCell<VecDeque<(Duration, Point<f64, Logical>)>>,
 }
 
 impl CursorManager {
-    pub fn new(theme: &str, size: u8) -> Self {
+    pub fn new(theme: &str, size: u8, trail_enabled: bool) -> Self {
         Self::ensure_env(theme, size);
 
         let theme = CursorTheme::load(theme);
@@ -38,15 +51,133 @@ impl CursorManager {
             size,
             current_cursor: CursorImageStatus::default_named(),
             named_cursor_cache: Default::default(),
+            trail_enabled,
+            trail_history: Default::default(),
         }
     }
 
     /// Reload the cursor theme.
-    pub fn reload(&mut self, theme: &str, size: u8) {
+    pub fn reload(&mut self, theme: &str, size: u8, trail_enabled: bool) {
         Self::ensure_env(theme, size);
         self.theme = CursorTheme::load(theme);
         self.size = size;
         self.named_cursor_cache.get_mut().clear();
+
+        self.trail_enabled = trail_enabled;
+        if !trail_enabled {
+            self.trail_history.get_mut().clear();
+        }
+    }
+
+    pub fn trail_enabled(&self) -> bool {
+        self.trail_enabled
+    }
+
+    /// Records the cursor's global position at `now` and prunes samples older than
+    /// [`TRAIL_DURATION`]. Only pushes when the position changed, so a stationary cursor's
+    /// forced redraws (see [`Self::has_pending_trail`]) don't keep refreshing its own trail.
+    pub fn record_trail_sample(&self, now: Duration, pos: Point<f64, Logical>) {
+        if !self.trail_enabled {
+            return;
+        }
+
+        let mut history = self.trail_history.borrow_mut();
+
+        let moved = match history.back() {
+            Some((_, last_pos)) => *last_pos != pos,
+            None => true,
+        };
+        if moved {
+            history.push_back((now, pos));
+        }
+
+        while history
+            .front()
+            .is_some_and(|(t, _)| now.saturating_sub(*t) > TRAIL_DURATION)
+        {
+            history.pop_front();
+        }
+        while history.len() > TRAIL_MAX_SAMPLES {
+            history.pop_front();
+        }
+    }
+
+    /// Whether any trail samples are still fading, i.e. more than just the live one.
+    ///
+    /// Keeps the output redrawing with no further input until this goes false, same as niri
+    /// already does for window animations and animated cursor icons.
+    pub fn has_pending_trail(&self) -> bool {
+        self.trail_enabled && self.trail_history.borrow().len() > 1
+    }
+
+    /// Trail copies behind the live cursor, newest first, as (alpha, position) pairs.
+    ///
+    /// Resamples [`TRAIL_COPY_COUNT`] evenly-spaced ages across `TRAIL_DURATION`, interpolating
+    /// between the bracketing raw samples, so the copy count doesn't depend on the redraw rate.
+    pub fn trail_positions(&self, now: Duration) -> Vec<(f32, Point<f64, Logical>)> {
+        if !self.trail_enabled {
+            return Vec::new();
+        }
+
+        let history = self.trail_history.borrow();
+        let Some(&(oldest_t, _)) = history.front() else {
+            return Vec::new();
+        };
+
+        (1..=TRAIL_COPY_COUNT)
+            .filter_map(|i| {
+                let t = i as f32 / TRAIL_COPY_COUNT as f32;
+                let target_age = TRAIL_DURATION.mul_f32(t);
+                let target_time = now.checked_sub(target_age)?;
+
+                // Skip rather than extrapolate before the oldest sample.
+                if target_time < oldest_t {
+                    return None;
+                }
+
+                let pos = Self::interpolate_position_at(&history, target_time);
+
+                // Quadratic ease-out: most opacity drops early, a faint tail lingers.
+                let fade = (1.0 - t).powi(2);
+                Some((fade * TRAIL_MAX_ALPHA, pos))
+            })
+            .collect()
+    }
+
+    /// Linearly interpolates the position at `target_time` between the two bracketing samples.
+    ///
+    /// `history` must be sorted ascending by timestamp, and `target_time` at or after its first
+    /// entry; both are guaranteed by the caller.
+    fn interpolate_position_at(
+        history: &VecDeque<(Duration, Point<f64, Logical>)>,
+        target_time: Duration,
+    ) -> Point<f64, Logical> {
+        let mut before = history[0];
+        let mut after = None;
+        for &(t, pos) in history.iter() {
+            if t <= target_time {
+                before = (t, pos);
+            } else {
+                after = Some((t, pos));
+                break;
+            }
+        }
+
+        let (before_t, before_pos) = before;
+        let Some((after_t, after_pos)) = after else {
+            // Past the newest sample: nothing to interpolate towards.
+            return before_pos;
+        };
+
+        let span = (after_t - before_t).as_secs_f64();
+        let frac = if span > 0.0 {
+            (target_time - before_t).as_secs_f64() / span
+        } else {
+            0.0
+        };
+
+        let delta = after_pos - before_pos;
+        Point::new(before_pos.x + delta.x * frac, before_pos.y + delta.y * frac)
     }
 
     /// Checks if the cursor WlSurface is alive, and if not, cleans it up.
@@ -314,5 +445,129 @@ impl XCursor {
     /// Get hotspot for the given `image`.
     pub fn hotspot(image: &Image) -> Point<i32, Physical> {
         (image.xhot as i32, image.yhot as i32).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pos(x: f64, y: f64) -> Point<f64, Logical> {
+        (x, y).into()
+    }
+
+    fn manager_with_trail() -> CursorManager {
+        let mut manager = CursorManager::new("default", 24, false);
+        manager.reload("default", 24, true);
+        manager
+    }
+
+    // A stationary cursor's forced redraws must not keep refreshing its own trail forever.
+    #[test]
+    fn stationary_cursor_trail_fades_out_on_its_own() {
+        let manager = manager_with_trail();
+
+        for i in 0..5u64 {
+            manager.record_trail_sample(Duration::from_millis(i * 10), pos(i as f64 * 20.0, 0.0));
+        }
+        assert!(manager.has_pending_trail());
+
+        // Stops at t=40ms; keep "redrawing" at the same position, like render_pointer would.
+        let stop_pos = pos(80.0, 0.0);
+        for extra in 1..=40u64 {
+            manager.record_trail_sample(Duration::from_millis(40 + extra * 5), stop_pos);
+        }
+
+        assert!(!manager.has_pending_trail());
+    }
+
+    #[test]
+    fn moving_cursor_keeps_a_bounded_rolling_window() {
+        let manager = manager_with_trail();
+
+        for i in 0..200u64 {
+            manager.record_trail_sample(Duration::from_millis(i * 5), pos(i as f64, 0.0));
+        }
+
+        let now = Duration::from_millis(199 * 5);
+        let max_expected = (TRAIL_DURATION.as_millis() / 5) as usize + 2;
+        assert!(manager.trail_history.borrow().len() <= max_expected);
+        assert!(!manager.trail_positions(now).is_empty());
+    }
+
+    #[test]
+    fn disabled_trail_never_accumulates_history() {
+        let manager = CursorManager::new("default", 24, false);
+
+        for i in 0..10u64 {
+            manager.record_trail_sample(Duration::from_millis(i * 5), pos(i as f64, 0.0));
+        }
+
+        assert!(!manager.has_pending_trail());
+        assert!(manager
+            .trail_positions(Duration::from_millis(50))
+            .is_empty());
+    }
+
+    #[test]
+    fn interpolate_position_at_works() {
+        let mut history = VecDeque::new();
+        history.push_back((Duration::from_millis(0), pos(0.0, 0.0)));
+        history.push_back((Duration::from_millis(100), pos(100.0, 200.0)));
+
+        // Mid-span blend.
+        assert_eq!(
+            CursorManager::interpolate_position_at(&history, Duration::from_millis(25)),
+            pos(25.0, 50.0)
+        );
+
+        // At or past the newest sample: clamp to it, don't extrapolate.
+        assert_eq!(
+            CursorManager::interpolate_position_at(&history, Duration::from_millis(100)),
+            pos(100.0, 200.0)
+        );
+        assert_eq!(
+            CursorManager::interpolate_position_at(&history, Duration::from_millis(999)),
+            pos(100.0, 200.0)
+        );
+    }
+
+    /// Populates `history` directly (bypassing `record_trail_sample`'s pruning) with samples
+    /// every `step_ms`, spanning more than `TRAIL_DURATION` before `now_ms`.
+    fn inject_history(manager: &CursorManager, now_ms: u64, step_ms: u64) {
+        let mut history = manager.trail_history.borrow_mut();
+        history.clear();
+
+        let span_ms = TRAIL_DURATION.as_millis() as u64 + 20;
+        let mut t_ms = now_ms.saturating_sub(span_ms);
+        while t_ms <= now_ms {
+            history.push_back((Duration::from_millis(t_ms), pos(t_ms as f64, 0.0)));
+            t_ms += step_ms;
+        }
+    }
+
+    // The copy count must not depend on how densely samples were recorded.
+    #[test]
+    fn trail_positions_resamples_at_a_fixed_count_regardless_of_raw_sample_density() {
+        let now = Duration::from_millis(1_000);
+
+        let coarse = manager_with_trail();
+        inject_history(&coarse, 1_000, 40);
+        assert_eq!(coarse.trail_positions(now).len(), TRAIL_COPY_COUNT);
+
+        let fine = manager_with_trail();
+        inject_history(&fine, 1_000, 2);
+        assert_eq!(fine.trail_positions(now).len(), TRAIL_COPY_COUNT);
+    }
+
+    #[test]
+    fn trail_positions_skips_copies_older_than_the_oldest_sample() {
+        let manager = manager_with_trail();
+
+        // Trail just started: not enough history yet to cover the full window.
+        manager.record_trail_sample(Duration::from_millis(100), pos(0.0, 0.0));
+        manager.record_trail_sample(Duration::from_millis(110), pos(5.0, 0.0));
+
+        assert!(manager.trail_positions(Duration::from_millis(110)).len() < TRAIL_COPY_COUNT);
     }
 }
