@@ -24,7 +24,7 @@ type XCursorCache = HashMap<(CursorIcon, i32), Option<Rc<XCursor>>>;
 /// How far back the trail reaches.
 const TRAIL_DURATION: Duration = Duration::from_millis(95);
 /// Opacity of the freshest trail copy; fades quadratically to 0 at `TRAIL_DURATION`.
-const TRAIL_MAX_ALPHA: f32 = 0.45;
+const TRAIL_MAX_ALPHA: f32 = 0.3;
 /// Safety cap on history length, in case of a stalled clock or a burst of redraws.
 const TRAIL_MAX_SAMPLES: usize = 64;
 /// Copies rendered across `TRAIL_DURATION`, independent of the output's redraw rate.
@@ -42,11 +42,13 @@ const TRAIL_STRETCH_HALF_SPEED: f64 = 1200.0;
 pub struct TrailCopy {
     pub alpha: f32,
     pub pos: Point<f64, Logical>,
-    /// Horizontal elongation, 1.0 meaning no stretch. Axis-aligned (no rotation): simpler to
-    /// get right than aligning the stretch with the motion's exact angle, at the cost of being
-    /// a little weaker on diagonal movement.
+    /// Horizontal scale, 1.0 meaning untouched: > 1.0 elongates (moving mostly horizontally),
+    /// < 1.0 squashes (moving mostly vertically, so this axis compresses the other's
+    /// elongation, like a classic speed-lines squash-stretch). Axis-aligned (no rotation):
+    /// simpler to get right than aligning the stretch with the motion's exact angle, at the
+    /// cost of being a little weaker on diagonal movement.
     pub stretch_x: f32,
-    /// Vertical elongation, 1.0 meaning no stretch.
+    /// Vertical scale, same convention as `stretch_x`.
     pub stretch_y: f32,
 }
 
@@ -162,11 +164,16 @@ impl CursorManager {
 
                 // Quadratic ease-out: most opacity drops early, a faint tail lingers.
                 let fade = (1.0 - t).powi(2);
+                // Squash each axis by how much the other axis is elongated, like a classic
+                // speed-lines squash-stretch, instead of growing one axis while leaving the
+                // other untouched (which reads as "occasionally fatter", not "streaking").
+                let stretch_x = Self::stretch_for_speed(velocity.x.abs());
+                let stretch_y = Self::stretch_for_speed(velocity.y.abs());
                 Some(TrailCopy {
                     alpha: fade * TRAIL_MAX_ALPHA,
                     pos,
-                    stretch_x: Self::stretch_for_speed(velocity.x.abs()),
-                    stretch_y: Self::stretch_for_speed(velocity.y.abs()),
+                    stretch_x: stretch_x / stretch_y,
+                    stretch_y: stretch_y / stretch_x,
                 })
             })
             .collect()
@@ -591,10 +598,11 @@ mod tests {
         let slow_copy = &slow.trail_positions(now)[0];
         let fast_copy = &fast.trail_positions(now)[0];
 
+        // Elongates more along the movement axis, and squashes more on the perpendicular one,
+        // the faster the gesture.
         assert!(slow_copy.stretch_x < fast_copy.stretch_x);
-        // Purely horizontal movement: the perpendicular axis shouldn't stretch at all.
-        assert_eq!(slow_copy.stretch_y, 1.0);
-        assert_eq!(fast_copy.stretch_y, 1.0);
+        assert!(slow_copy.stretch_y > fast_copy.stretch_y);
+        assert!(fast_copy.stretch_y < 1.0);
     }
 
     /// Populates `history` directly (bypassing `record_trail_sample`'s pruning) with samples
