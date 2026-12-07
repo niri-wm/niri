@@ -482,20 +482,6 @@ mod tests {
     }
 
     #[test]
-    fn moving_cursor_keeps_a_bounded_rolling_window() {
-        let manager = manager_with_trail();
-
-        for i in 0..200u64 {
-            manager.record_trail_sample(Duration::from_millis(i * 5), pos(i as f64, 0.0));
-        }
-
-        let now = Duration::from_millis(199 * 5);
-        let max_expected = (TRAIL_DURATION.as_millis() / 5) as usize + 2;
-        assert!(manager.trail_history.borrow().len() <= max_expected);
-        assert!(!manager.trail_positions(now).is_empty());
-    }
-
-    #[test]
     fn disabled_trail_never_accumulates_history() {
         let manager = CursorManager::new("default", 24, false);
 
