@@ -9,6 +9,8 @@ use std::time::Duration;
 use anyhow::{anyhow, Context};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
+use smithay::backend::renderer::gles::{GlesError, GlesRenderer, GlesTexture};
+use smithay::backend::renderer::ImportMem;
 use smithay::input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{IsAlive, Logical, Physical, Point, Transform};
@@ -29,6 +31,24 @@ const TRAIL_MAX_ALPHA: f32 = 0.45;
 const TRAIL_MAX_SAMPLES: usize = 64;
 /// Copies rendered across `TRAIL_DURATION`, independent of the output's redraw rate.
 const TRAIL_COPY_COUNT: usize = 20;
+/// Elongation factor a trail copy approaches at high cursor speed. 1.0 would mean no stretch.
+const TRAIL_MAX_STRETCH: f32 = 2.2;
+/// Logical px/s at which the stretch factor reaches halfway to `TRAIL_MAX_STRETCH`.
+///
+/// Chosen so stretch is already visible for an ordinary flick of the cursor rather than only
+/// near `TRAIL_MAX_STRETCH`'s upper range.
+const TRAIL_STRETCH_HALF_SPEED: f64 = 1200.0;
+
+/// A single resampled trail afterimage, ready to be laid out behind the live cursor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrailCopy {
+    pub alpha: f32,
+    pub pos: Point<f64, Logical>,
+    /// Direction of motion at this sample, in radians (screen space, x right/y down).
+    pub angle: f32,
+    /// Elongation along `angle`, 1.0 meaning no stretch.
+    pub stretch: f32,
+}
 
 pub struct CursorManager {
     theme: CursorTheme,
@@ -110,11 +130,14 @@ impl CursorManager {
         self.trail_enabled && self.trail_history.borrow().len() > 1
     }
 
-    /// Trail copies behind the live cursor, newest first, as (alpha, position) pairs.
+    /// Trail copies behind the live cursor, newest first.
     ///
     /// Resamples [`TRAIL_COPY_COUNT`] evenly-spaced ages across `TRAIL_DURATION`, interpolating
     /// between the bracketing raw samples, so the copy count doesn't depend on the redraw rate.
-    pub fn trail_positions(&self, now: Duration) -> Vec<(f32, Point<f64, Logical>)> {
+    /// Each copy also carries the instantaneous direction and speed at that point in the
+    /// gesture, so the caller can stretch it along the motion instead of stamping identical,
+    /// merely-repositioned copies (which reads as "stacked stripes" rather than a trail).
+    pub fn trail_positions(&self, now: Duration) -> Vec<TrailCopy> {
         if !self.trail_enabled {
             return Vec::new();
         }
@@ -135,23 +158,40 @@ impl CursorManager {
                     return None;
                 }
 
-                let pos = Self::interpolate_position_at(&history, target_time);
+                let (pos, velocity) = Self::interpolate_at(&history, target_time);
 
                 // Quadratic ease-out: most opacity drops early, a faint tail lingers.
                 let fade = (1.0 - t).powi(2);
-                Some((fade * TRAIL_MAX_ALPHA, pos))
+                let speed = velocity.x.hypot(velocity.y);
+                Some(TrailCopy {
+                    alpha: fade * TRAIL_MAX_ALPHA,
+                    pos,
+                    angle: velocity.y.atan2(velocity.x) as f32,
+                    stretch: Self::stretch_for_speed(speed),
+                })
             })
             .collect()
     }
 
-    /// Linearly interpolates the position at `target_time` between the two bracketing samples.
+    /// Elongation factor for a trail copy moving at `speed` logical px/s.
+    ///
+    /// 1.0 at rest, rising smoothly towards [`TRAIL_MAX_STRETCH`] without a hard clamp
+    /// discontinuity, so it doesn't pop between frames as speed fluctuates.
+    fn stretch_for_speed(speed: f64) -> f32 {
+        let t = speed / (speed + TRAIL_STRETCH_HALF_SPEED);
+        1.0 + (TRAIL_MAX_STRETCH - 1.0) * t as f32
+    }
+
+    /// Interpolates the position and velocity at `target_time` between the two bracketing
+    /// samples. Velocity is the bracketing segment's constant slope (position delta / time
+    /// delta), in logical px/s.
     ///
     /// `history` must be sorted ascending by timestamp, and `target_time` at or after its first
     /// entry; both are guaranteed by the caller.
-    fn interpolate_position_at(
+    fn interpolate_at(
         history: &VecDeque<(Duration, Point<f64, Logical>)>,
         target_time: Duration,
-    ) -> Point<f64, Logical> {
+    ) -> (Point<f64, Logical>, Point<f64, Logical>) {
         let mut before = history[0];
         let mut after = None;
         for &(t, pos) in history.iter() {
@@ -165,8 +205,9 @@ impl CursorManager {
 
         let (before_t, before_pos) = before;
         let Some((after_t, after_pos)) = after else {
-            // Past the newest sample: nothing to interpolate towards.
-            return before_pos;
+            // Past the newest sample: nothing to interpolate towards, and no later sample to
+            // derive a velocity from either.
+            return (before_pos, Point::from((0.0, 0.0)));
         };
 
         let span = (after_t - before_t).as_secs_f64();
@@ -177,7 +218,13 @@ impl CursorManager {
         };
 
         let delta = after_pos - before_pos;
-        Point::new(before_pos.x + delta.x * frac, before_pos.y + delta.y * frac)
+        let pos = Point::new(before_pos.x + delta.x * frac, before_pos.y + delta.y * frac);
+        let velocity = if span > 0.0 {
+            Point::new(delta.x / span, delta.y / span)
+        } else {
+            Point::from((0.0, 0.0))
+        };
+        (pos, velocity)
     }
 
     /// Checks if the cursor WlSurface is alive, and if not, cleans it up.
@@ -398,6 +445,56 @@ impl CursorTextureCache {
     }
 }
 
+type TrailGlesTextureCache = HashMap<(CursorIcon, i32), Vec<GlesTexture>>;
+
+/// Separate from [`CursorTextureCache`] because trail copies are drawn via [`ShaderRenderElement`]
+/// (for the per-copy stretch/rotation), which needs a plain [`GlesTexture`] rather than the
+/// [`MemoryRenderBuffer`] the live cursor's hardware-plane-eligible path uses. Keeping it apart
+/// means the trail is the only thing that pays for this extra import, and a GPU-side import
+/// error here can never affect the live cursor.
+#[derive(Default)]
+pub struct TrailTextureCache {
+    cache: RefCell<TrailGlesTextureCache>,
+}
+
+impl TrailTextureCache {
+    pub fn clear(&mut self) {
+        self.cache.get_mut().clear();
+    }
+
+    pub fn get(
+        &self,
+        renderer: &mut GlesRenderer,
+        icon: CursorIcon,
+        scale: i32,
+        cursor: &XCursor,
+        idx: usize,
+    ) -> Result<GlesTexture, GlesError> {
+        if let Some(textures) = self.cache.borrow().get(&(icon, scale)) {
+            if let Some(texture) = textures.get(idx) {
+                return Ok(texture.clone());
+            }
+        }
+
+        let textures = cursor
+            .frames()
+            .iter()
+            .map(|frame| {
+                renderer.import_memory(
+                    &frame.pixels_rgba,
+                    Fourcc::Argb8888,
+                    (frame.width as i32, frame.height as i32).into(),
+                    false,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let texture = textures[idx].clone();
+        self.cache.borrow_mut().insert((icon, scale), textures);
+        Ok(texture)
+    }
+}
+
 // The XCursorBuffer implementation is inspired by `wayland-rs`, thus provided under MIT license.
 
 /// The state of the `NamedCursor`.
@@ -496,26 +593,56 @@ mod tests {
     }
 
     #[test]
-    fn interpolate_position_at_works() {
+    fn interpolate_at_works() {
         let mut history = VecDeque::new();
         history.push_back((Duration::from_millis(0), pos(0.0, 0.0)));
         history.push_back((Duration::from_millis(100), pos(100.0, 200.0)));
 
-        // Mid-span blend.
-        assert_eq!(
-            CursorManager::interpolate_position_at(&history, Duration::from_millis(25)),
-            pos(25.0, 50.0)
-        );
+        // Mid-span blend, and the segment's constant velocity: 100px/200px over 100ms.
+        let (p, v) = CursorManager::interpolate_at(&history, Duration::from_millis(25));
+        assert_eq!(p, pos(25.0, 50.0));
+        assert_eq!(v, pos(1000.0, 2000.0));
 
-        // At or past the newest sample: clamp to it, don't extrapolate.
-        assert_eq!(
-            CursorManager::interpolate_position_at(&history, Duration::from_millis(100)),
-            pos(100.0, 200.0)
-        );
-        assert_eq!(
-            CursorManager::interpolate_position_at(&history, Duration::from_millis(999)),
-            pos(100.0, 200.0)
-        );
+        // At or past the newest sample: clamp position to it, don't extrapolate.
+        let (p, _) = CursorManager::interpolate_at(&history, Duration::from_millis(100));
+        assert_eq!(p, pos(100.0, 200.0));
+        let (p, v) = CursorManager::interpolate_at(&history, Duration::from_millis(999));
+        assert_eq!(p, pos(100.0, 200.0));
+        assert_eq!(v, pos(0.0, 0.0));
+    }
+
+    #[test]
+    fn stretch_for_speed_is_identity_at_rest_and_saturates_monotonically() {
+        assert_eq!(CursorManager::stretch_for_speed(0.0), 1.0);
+
+        let slow = CursorManager::stretch_for_speed(100.0);
+        let half = CursorManager::stretch_for_speed(TRAIL_STRETCH_HALF_SPEED);
+        let fast = CursorManager::stretch_for_speed(1_000_000.0);
+
+        assert!(1.0 < slow && slow < half);
+        assert!((half - (1.0 + (TRAIL_MAX_STRETCH - 1.0) / 2.0)).abs() < 1e-5);
+        assert!(half < fast);
+        assert!(fast < TRAIL_MAX_STRETCH);
+    }
+
+    // A faster gesture should produce more elongated trail copies, not just repositioned ones.
+    #[test]
+    fn trail_positions_stretch_more_for_faster_movement() {
+        let slow = manager_with_trail();
+        for i in 0..10u64 {
+            slow.record_trail_sample(Duration::from_millis(i * 5), pos(i as f64, 0.0));
+        }
+
+        let fast = manager_with_trail();
+        for i in 0..10u64 {
+            fast.record_trail_sample(Duration::from_millis(i * 5), pos(i as f64 * 50.0, 0.0));
+        }
+
+        let now = Duration::from_millis(45);
+        let slow_stretch = slow.trail_positions(now)[0].stretch;
+        let fast_stretch = fast.trail_positions(now)[0].stretch;
+
+        assert!(slow_stretch < fast_stretch);
     }
 
     /// Populates `history` directly (bypassing `record_trail_sample`'s pruning) with samples
