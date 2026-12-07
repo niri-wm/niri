@@ -13,7 +13,6 @@ use std::{env, mem, thread};
 use _server_decoration::server::org_kde_kwin_server_decoration_manager::Mode as KdeDecorationsMode;
 use anyhow::{bail, ensure, Context};
 use calloop::futures::Scheduler;
-use glam::{Mat3, Vec2};
 use niri_config::debug::PreviewRender;
 use niri_config::input::XkbFile;
 use niri_config::output::MaxBpc;
@@ -126,7 +125,7 @@ use crate::a11y::A11y;
 use crate::animation::Clock;
 use crate::backend::tty::SurfaceDmabufFeedback;
 use crate::backend::{Backend, Headless, RenderResult, Tty, Winit};
-use crate::cursor::{CursorManager, CursorTextureCache, RenderCursor, TrailTextureCache, XCursor};
+use crate::cursor::{CursorManager, CursorTextureCache, RenderCursor, XCursor};
 #[cfg(feature = "dbus")]
 use crate::dbus::freedesktop_locale1::Locale1ToNiri;
 #[cfg(feature = "dbus")]
@@ -171,7 +170,6 @@ use crate::render_helpers::blur::BlurOptions;
 use crate::render_helpers::debug::push_opaque_regions;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
 use crate::render_helpers::renderer::NiriRenderer;
-use crate::render_helpers::shader_element::ShaderRenderElement;
 use crate::render_helpers::solid_color::{SolidColorBuffer, SolidColorRenderElement};
 use crate::render_helpers::surface::push_elements_from_surface_tree;
 use crate::render_helpers::texture::TextureBuffer;
@@ -403,7 +401,6 @@ pub struct Niri {
 
     pub cursor_manager: CursorManager,
     pub cursor_texture_cache: CursorTextureCache,
-    pub trail_texture_cache: TrailTextureCache,
     pub cursor_shape_manager_state: CursorShapeManagerState,
     pub dnd_icon: Option<DndIcon>,
     /// Outputs that the pointer (along with its DnD icon) overlaps.
@@ -1804,7 +1801,6 @@ impl State {
                 config.cursor.trail,
             );
             self.niri.cursor_texture_cache.clear();
-            self.niri.trail_texture_cache.clear();
         }
 
         if config.debug.nested_show_host_cursor != old_config.debug.nested_show_host_cursor {
@@ -3020,7 +3016,6 @@ impl Niri {
             configured_keymap: None,
             cursor_manager,
             cursor_texture_cache: Default::default(),
-            trail_texture_cache: Default::default(),
             cursor_shape_manager_state,
             dnd_icon: None,
             outputs_overlapping_pointer: Vec::new(),
@@ -4275,7 +4270,10 @@ impl Niri {
                 let now = self.start_time.elapsed();
                 let (idx, frame) = cursor.frame(now.as_millis() as u32);
                 let hotspot = XCursor::hotspot(frame).to_logical(scale);
-                let native_size = Vec2::new(frame.width as f32, frame.height as f32) / scale as f32;
+                let native_size = Size::<f64, Logical>::from((
+                    frame.width as f64 / scale as f64,
+                    frame.height as f64 / scale as f64,
+                ));
                 let texture = self.cursor_texture_cache.get(icon, scale, &cursor, idx);
 
                 if self.cursor_manager.trail_enabled() {
@@ -4283,96 +4281,52 @@ impl Niri {
                         .record_trail_sample(now, pointer_pos_global);
                 }
 
-                let live_pos =
-                    (pointer_pos - hotspot.to_f64()).to_physical_precise_round(output_scale);
-                match MemoryRenderBufferRenderElement::from_buffer(
-                    renderer,
-                    live_pos,
-                    &texture,
-                    None,
-                    None,
-                    None,
-                    Kind::Cursor,
-                ) {
-                    Ok(element) => push(element.into()),
-                    Err(err) => warn!("error importing a cursor texture: {err:?}"),
-                }
-
-                // Fading, stretched afterimages behind the live cursor, newest (most opaque)
-                // first. Rendered through a dedicated shader rather than stamped copies of the
-                // live cursor's sprite, so each copy can be elongated along its instantaneous
-                // direction of motion instead of merely repositioned — identical stamped copies
-                // read as "stacked stripes", not a trail.
-                let trail_copies = self.cursor_manager.trail_positions(now);
-                let trail_shader_ready = !trail_copies.is_empty()
-                    && shaders::Shaders::get(renderer)
-                        .program(shaders::ProgramType::CursorTrail)
-                        .is_some();
-
-                if trail_shader_ready {
-                    let gles_texture = self.trail_texture_cache.get(
-                        renderer.as_gles_renderer(),
-                        icon,
-                        scale,
-                        &cursor,
-                        idx,
-                    );
-                    match gles_texture {
-                        Ok(gles_texture) => {
-                            // How much larger than the sprite the render area is, leaving room
-                            // for the glyph to stretch past its own footprint without being
-                            // clipped. Must stay large enough for `cursor::TRAIL_MAX_STRETCH`
-                            // at an arbitrary on-screen angle.
-                            const TRAIL_PAD: f32 = 3.5;
-
-                            let padded_size = native_size * TRAIL_PAD;
-                            let margin = (padded_size - native_size) * 0.5;
-                            let area_size = Size::<f64, Logical>::from((
-                                padded_size.x as f64,
-                                padded_size.y as f64,
-                            ));
-                            let center = padded_size * 0.5;
-
-                            for trail in trail_copies {
-                                let trail_pos = trail.pos - output_pos.to_f64();
-                                let area_loc = trail_pos
-                                    - hotspot.to_f64()
-                                    - Point::from((margin.x as f64, margin.y as f64));
-
-                                // Maps the padded area's normalized box-local coordinate
-                                // straight to this copy's texture UV: center the glyph in the
-                                // padded box, then undo (in texture space) the elongation and
-                                // rotation we want the glyph to *appear* to have on screen.
-                                let v_to_tex = Mat3::from_translation(Vec2::new(0.5, 0.5))
-                                    * Mat3::from_scale(Vec2::new(
-                                        1.0 / native_size.x,
-                                        1.0 / native_size.y,
-                                    ))
-                                    * Mat3::from_scale(Vec2::new(1.0 / trail.stretch, 1.0))
-                                    * Mat3::from_angle(-trail.angle)
-                                    * Mat3::from_translation(-center)
-                                    * Mat3::from_scale(padded_size);
-
-                                let textures =
-                                    HashMap::from([("niri_tex".to_string(), gles_texture.clone())]);
-
-                                let elem = ShaderRenderElement::new(
-                                    shaders::ProgramType::CursorTrail,
-                                    area_size,
-                                    None,
-                                    output_scale.x as f32,
-                                    trail.alpha,
-                                    Rc::new([shaders::mat3_uniform("niri_v_to_tex", v_to_tex)]),
-                                    textures,
-                                    Kind::Cursor,
-                                )
-                                .with_location(area_loc);
-
-                                push(elem.into());
-                            }
+                let mut push_cursor_copy =
+                    |renderer: &mut R,
+                     pos: Point<f64, Logical>,
+                     alpha: Option<f32>,
+                     size: Option<Size<i32, Logical>>,
+                     trail: &str| {
+                        // When stretched, scale the hotspot offset by the same factor so the
+                        // stretched glyph still tracks the pointer position at its hotspot, not at
+                        // its native top-left corner.
+                        let hotspot = match size {
+                            Some(size) => Point::from((
+                                hotspot.x as f64 * size.w as f64 / native_size.w,
+                                hotspot.y as f64 * size.h as f64 / native_size.h,
+                            )),
+                            None => hotspot.to_f64(),
+                        };
+                        let pos = (pos - hotspot).to_physical_precise_round(output_scale);
+                        match MemoryRenderBufferRenderElement::from_buffer(
+                            renderer,
+                            pos,
+                            &texture,
+                            alpha,
+                            None,
+                            size,
+                            Kind::Cursor,
+                        ) {
+                            Ok(element) => push(element.into()),
+                            Err(err) => warn!("error importing a cursor {trail}texture: {err:?}"),
                         }
-                        Err(err) => warn!("error importing a cursor trail texture: {err:?}"),
-                    }
+                    };
+
+                push_cursor_copy(renderer, pointer_pos, None, None, "");
+
+                // Fading afterimages behind the live cursor, newest (most opaque) first, each
+                // stretched along its own instantaneous horizontal/vertical speed so a fast
+                // gesture reads as an elongated trail rather than a stack of identical,
+                // merely-repositioned copies ("stacked stripes"). Axis-aligned on purpose: no
+                // rotation, simpler to reason about and to keep looking right than aligning the
+                // stretch with the exact angle of motion.
+                for trail in self.cursor_manager.trail_positions(now) {
+                    let trail_pos = trail.pos - output_pos.to_f64();
+                    let size = Size::<i32, Logical>::from((
+                        (native_size.w * trail.stretch_x as f64).round() as i32,
+                        (native_size.h * trail.stretch_y as f64).round() as i32,
+                    ));
+                    push_cursor_copy(renderer, trail_pos, Some(trail.alpha), Some(size), "trail ");
                 }
             }
         }
@@ -8005,7 +7959,6 @@ niri_render_elements! {
     PointerRenderElements<R> => {
         Wayland = WaylandSurfaceRenderElement<R>,
         NamedPointer = MemoryRenderBufferRenderElement<R>,
-        Trail = ShaderRenderElement,
     }
 }
 

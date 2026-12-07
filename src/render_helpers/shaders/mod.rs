@@ -18,7 +18,6 @@ pub struct Shaders {
     pub resize: Option<ShaderProgram>,
     pub gradient_fade: Option<GlesTexProgram>,
     pub blur: Option<BlurProgram>,
-    pub cursor_trail: Option<ShaderProgram>,
     pub custom_resize: RefCell<Option<ShaderProgram>>,
     pub custom_close: RefCell<Option<ShaderProgram>>,
     pub custom_open: RefCell<Option<ShaderProgram>>,
@@ -31,7 +30,6 @@ pub enum ProgramType {
     Resize,
     Close,
     Open,
-    CursorTrail,
 }
 
 impl Shaders {
@@ -150,17 +148,6 @@ impl Shaders {
             })
             .ok();
 
-        let cursor_trail = ShaderProgram::compile(
-            renderer,
-            include_str!("cursor_trail.frag"),
-            &[UniformName::new("niri_v_to_tex", UniformType::Matrix3x3)],
-            &["niri_tex"],
-        )
-        .map_err(|err| {
-            warn!("error compiling cursor trail shader: {err:?}");
-        })
-        .ok();
-
         Self {
             border,
             shadow,
@@ -169,7 +156,6 @@ impl Shaders {
             resize,
             gradient_fade,
             blur,
-            cursor_trail,
             custom_resize: RefCell::new(None),
             custom_close: RefCell::new(None),
             custom_open: RefCell::new(None),
@@ -221,7 +207,6 @@ impl Shaders {
                 .or_else(|| self.resize.clone()),
             ProgramType::Close => self.custom_close.borrow().clone(),
             ProgramType::Open => self.custom_open.borrow().clone(),
-            ProgramType::CursorTrail => self.cursor_trail.clone(),
         }
     }
 }

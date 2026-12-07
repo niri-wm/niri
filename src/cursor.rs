@@ -9,8 +9,6 @@ use std::time::Duration;
 use anyhow::{anyhow, Context};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::element::memory::MemoryRenderBuffer;
-use smithay::backend::renderer::gles::{GlesError, GlesRenderer, GlesTexture};
-use smithay::backend::renderer::ImportMem;
 use smithay::input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{IsAlive, Logical, Physical, Point, Transform};
@@ -44,10 +42,12 @@ const TRAIL_STRETCH_HALF_SPEED: f64 = 1200.0;
 pub struct TrailCopy {
     pub alpha: f32,
     pub pos: Point<f64, Logical>,
-    /// Direction of motion at this sample, in radians (screen space, x right/y down).
-    pub angle: f32,
-    /// Elongation along `angle`, 1.0 meaning no stretch.
-    pub stretch: f32,
+    /// Horizontal elongation, 1.0 meaning no stretch. Axis-aligned (no rotation): simpler to
+    /// get right than aligning the stretch with the motion's exact angle, at the cost of being
+    /// a little weaker on diagonal movement.
+    pub stretch_x: f32,
+    /// Vertical elongation, 1.0 meaning no stretch.
+    pub stretch_y: f32,
 }
 
 pub struct CursorManager {
@@ -162,12 +162,11 @@ impl CursorManager {
 
                 // Quadratic ease-out: most opacity drops early, a faint tail lingers.
                 let fade = (1.0 - t).powi(2);
-                let speed = velocity.x.hypot(velocity.y);
                 Some(TrailCopy {
                     alpha: fade * TRAIL_MAX_ALPHA,
                     pos,
-                    angle: velocity.y.atan2(velocity.x) as f32,
-                    stretch: Self::stretch_for_speed(speed),
+                    stretch_x: Self::stretch_for_speed(velocity.x.abs()),
+                    stretch_y: Self::stretch_for_speed(velocity.y.abs()),
                 })
             })
             .collect()
@@ -445,56 +444,6 @@ impl CursorTextureCache {
     }
 }
 
-type TrailGlesTextureCache = HashMap<(CursorIcon, i32), Vec<GlesTexture>>;
-
-/// Separate from [`CursorTextureCache`] because trail copies are drawn via [`ShaderRenderElement`]
-/// (for the per-copy stretch/rotation), which needs a plain [`GlesTexture`] rather than the
-/// [`MemoryRenderBuffer`] the live cursor's hardware-plane-eligible path uses. Keeping it apart
-/// means the trail is the only thing that pays for this extra import, and a GPU-side import
-/// error here can never affect the live cursor.
-#[derive(Default)]
-pub struct TrailTextureCache {
-    cache: RefCell<TrailGlesTextureCache>,
-}
-
-impl TrailTextureCache {
-    pub fn clear(&mut self) {
-        self.cache.get_mut().clear();
-    }
-
-    pub fn get(
-        &self,
-        renderer: &mut GlesRenderer,
-        icon: CursorIcon,
-        scale: i32,
-        cursor: &XCursor,
-        idx: usize,
-    ) -> Result<GlesTexture, GlesError> {
-        if let Some(textures) = self.cache.borrow().get(&(icon, scale)) {
-            if let Some(texture) = textures.get(idx) {
-                return Ok(texture.clone());
-            }
-        }
-
-        let textures = cursor
-            .frames()
-            .iter()
-            .map(|frame| {
-                renderer.import_memory(
-                    &frame.pixels_rgba,
-                    Fourcc::Argb8888,
-                    (frame.width as i32, frame.height as i32).into(),
-                    false,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let texture = textures[idx].clone();
-        self.cache.borrow_mut().insert((icon, scale), textures);
-        Ok(texture)
-    }
-}
-
 // The XCursorBuffer implementation is inspired by `wayland-rs`, thus provided under MIT license.
 
 /// The state of the `NamedCursor`.
@@ -639,10 +588,13 @@ mod tests {
         }
 
         let now = Duration::from_millis(45);
-        let slow_stretch = slow.trail_positions(now)[0].stretch;
-        let fast_stretch = fast.trail_positions(now)[0].stretch;
+        let slow_copy = &slow.trail_positions(now)[0];
+        let fast_copy = &fast.trail_positions(now)[0];
 
-        assert!(slow_stretch < fast_stretch);
+        assert!(slow_copy.stretch_x < fast_copy.stretch_x);
+        // Purely horizontal movement: the perpendicular axis shouldn't stretch at all.
+        assert_eq!(slow_copy.stretch_y, 1.0);
+        assert_eq!(fast_copy.stretch_y, 1.0);
     }
 
     /// Populates `history` directly (bypassing `record_trail_sample`'s pruning) with samples
