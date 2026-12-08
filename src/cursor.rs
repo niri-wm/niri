@@ -36,7 +36,7 @@ pub struct CursorManager {
     size: u16,
     current_cursor: CursorImageStatus,
     named_cursor_cache: RefCell<XCursorCache>,
-    last_cursor: RefCell<Option<(i32, CursorIcon, Rc<XCursor>)>>,
+    last_cursor: RefCell<Option<(CursorIcon, i32, Rc<XCursor>)>>,
     req_tx: mpsc::Sender<RasterizeRequest>,
     generation: u64,
 }
@@ -116,28 +116,7 @@ impl CursorManager {
     }
 
     fn get_render_cursor_named(&self, icon: CursorIcon, scale: i32) -> RenderCursor {
-        let (cursor, pending) = self.get_cached_cursor(icon, scale);
-
-        if pending {
-            if let Some((scale, icon, cursor)) = self.last_cursor.borrow().as_ref().cloned() {
-                return RenderCursor::Named {
-                    icon,
-                    scale,
-                    cursor,
-                };
-            }
-        }
-
-        let cursor = cursor.unwrap_or_else(|| self.get_default_cursor(scale));
-        let changed = match self.last_cursor.borrow().as_ref() {
-            Some((last_scale, last_icon, last_cursor)) => {
-                *last_scale != scale || *last_icon != icon || !Rc::ptr_eq(last_cursor, &cursor)
-            }
-            None => true,
-        };
-        if changed {
-            *self.last_cursor.borrow_mut() = Some((scale, icon, Rc::clone(&cursor)));
-        }
+        let (icon, scale, cursor) = self.displayed_cursor(icon, scale);
         RenderCursor::Named {
             icon,
             scale,
@@ -150,18 +129,23 @@ impl CursorManager {
             CursorImageStatus::Hidden => false,
             CursorImageStatus::Surface(_) => false,
             CursorImageStatus::Named(icon) => {
-                let (cursor, pending) = self.get_cached_cursor(*icon, scale);
-                if pending {
-                    let last = self.last_cursor.borrow();
-                    if let Some((_, _, last_cursor)) = last.as_ref() {
-                        return last_cursor.is_animated_cursor();
-                    }
-                }
-                cursor
-                    .unwrap_or_else(|| self.get_default_cursor(scale))
-                    .is_animated_cursor()
+                self.displayed_cursor(*icon, scale).2.is_animated_cursor()
             }
         }
+    }
+
+    fn displayed_cursor(&self, icon: CursorIcon, scale: i32) -> (CursorIcon, i32, Rc<XCursor>) {
+        let (cursor, pending) = self.get_cached_cursor(icon, scale);
+
+        if pending {
+            if let Some(last) = self.last_cursor.borrow().as_ref().cloned() {
+                return last;
+            }
+        }
+
+        let cursor = cursor.unwrap_or_else(|| self.get_default_cursor(scale));
+        *self.last_cursor.borrow_mut() = Some((icon, scale, Rc::clone(&cursor)));
+        (icon, scale, cursor)
     }
 
     /// Get named cursor for the given `icon` and `scale`.
@@ -252,19 +236,7 @@ impl CursorManager {
             (resp.icon, resp.scale),
             CachedCursor {
                 cursor: Some(Rc::new(XCursor {
-                    images: frames
-                        .into_iter()
-                        .map(|f| Image {
-                            size: self.size as u32 * resp.scale as u32,
-                            width: f.width,
-                            height: f.height,
-                            xhot: f.xhot,
-                            yhot: f.yhot,
-                            delay: f.delay,
-                            pixels_rgba: f.pixels.into(),
-                            pixels_argb: Vec::new(),
-                        })
-                        .collect(),
+                    images: frames,
                     animation_duration,
                 })),
                 pending: false,
@@ -382,23 +354,14 @@ pub struct RasterizeRequest {
     pub generation: u64,
 }
 
-pub struct RasterizedFrame {
-    pub width: u32,
-    pub height: u32,
-    pub xhot: u32,
-    pub yhot: u32,
-    pub delay: u32,
-    pub pixels: Box<[u8]>,
-}
-
 pub struct RasterizeResponse {
     pub icon: CursorIcon,
     pub scale: i32,
     pub generation: u64,
-    pub result: anyhow::Result<Vec<RasterizedFrame>>,
+    pub result: anyhow::Result<Vec<Image>>,
 }
 
-fn rasterize_svg(request: &RasterizeRequest) -> anyhow::Result<Vec<RasterizedFrame>> {
+fn rasterize_svg(request: &RasterizeRequest) -> anyhow::Result<Vec<Image>> {
     let metadata = fs::read(request.dir.join("metadata.json"))?;
     let metas: Vec<SvgCursorMeta> = serde_json::from_slice(&metadata)?;
 
@@ -430,13 +393,15 @@ fn rasterize_svg(request: &RasterizeRequest) -> anyhow::Result<Vec<RasterizedFra
                 pixels.extend_from_slice(&row[..row_len]);
             }
         })?;
-        frames.push(RasterizedFrame {
+        frames.push(Image {
+            size: request.size as u32,
             width,
             height,
             xhot: ((meta.hotspot_x * factor).round() as u32).clamp(0, width),
             yhot: ((meta.hotspot_y * factor).round() as u32).clamp(0, height),
             delay: meta.delay,
-            pixels: pixels.into_boxed_slice(),
+            pixels_rgba: pixels,
+            pixels_argb: Vec::new(),
         });
     }
 
