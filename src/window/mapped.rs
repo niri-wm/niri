@@ -1190,17 +1190,16 @@ impl LayoutElement for Mapped {
                     return false;
                 }
 
-                let current_server_size = role.current_server_state().size;
+                let current_server_state = role.current_server_state();
                 let server_pending = role.server_pending.as_mut().unwrap();
 
                 // With UseWindowSize, we do not consider size-only changes, because we will
                 // request the current window size and do not expect it to actually change.
                 if let Some(RequestSizeOnce::UseWindowSize) = self.request_size_once {
-                    server_pending.size = current_server_size;
+                    server_pending.size = current_server_state.size;
                 }
 
-                let server_pending = role.server_pending.as_ref().unwrap();
-                *server_pending != role.current_server_state()
+                *server_pending != current_server_state
             });
 
         if has_pending_changes {
