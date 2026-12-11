@@ -1182,6 +1182,8 @@ impl LayoutElement for Mapped {
         let _span =
             trace_span!("send_pending_configure", surface = ?toplevel.wl_surface().id()).entered();
 
+        let mut only_set_suspended = false;
+
         // If the window needs a configure, send it regardless.
         let has_pending_changes = self.needs_configure
             || with_toplevel_role(self.toplevel(), |role| {
@@ -1190,13 +1192,32 @@ impl LayoutElement for Mapped {
                     return false;
                 }
 
-                let current_server_state = role.current_server_state();
+                let mut current_server_state = role.current_server_state();
                 let server_pending = role.server_pending.as_mut().unwrap();
 
                 // With UseWindowSize, we do not consider size-only changes, because we will
                 // request the current window size and do not expect it to actually change.
                 if let Some(RequestSizeOnce::UseWindowSize) = self.request_size_once {
                     server_pending.size = current_server_state.size;
+                }
+
+                if server_pending
+                    .states
+                    .contains(xdg_toplevel::State::Suspended)
+                {
+                    // The new state has Suspended; check if the current one didn't.
+                    if current_server_state
+                        .states
+                        .set(xdg_toplevel::State::Suspended)
+                    {
+                        // Check if the only change is setting the Suspended state.
+                        if *server_pending == current_server_state {
+                            only_set_suspended = true;
+                        }
+
+                        // The new state contains Suspended and the old one didn't.
+                        return true;
+                    }
                 }
 
                 *server_pending != current_server_state
@@ -1220,7 +1241,14 @@ impl LayoutElement for Mapped {
             // and such immediately, even when it's hidden. This especially matters for cases like
             // tabbed columns which compute their width based on all windows in the column, even
             // hidden ones.
-            self.needs_frame_callback = true;
+            //
+            // However, if the only change is going to Suspended state, don't send an extra frame
+            // callback. No "new frame" is required even if the client wants to acknowledge it, and
+            // furthermore, this extra frame callback makes some clients immediately think that they
+            // are no longer suspended (e.g. mpv).
+            if !only_set_suspended {
+                self.needs_frame_callback = true;
+            }
 
             if self.animate_next_configure {
                 self.animate_serials.push(serial);
