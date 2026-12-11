@@ -891,7 +891,7 @@ impl State {
 
         // Should be called before refresh_layout() because that one will refresh other window
         // states and then send a pending configure.
-        self.niri.refresh_window_states();
+        self.niri.refresh_window_states(&self.backend);
 
         // Needs to be called after updating the keyboard focus.
         self.niri.refresh_layout();
@@ -2863,6 +2863,8 @@ impl Niri {
         //   changing it).
         // - Advance layout animations and clean up workspaces even when outputs are not redrawing
         //   (e.g. during power-off-monitors).
+        // - Mark invisible windows as invisible (updating the primary scanout output happens after
+        //   refresh_window_states() so it only catches up next event loop iteration).
         //
         // Some of these would be fairly easy to fix, but the advance animations one sounds harder.
         // And there isn't really a benefit to fixing these one by one instead of all at once (and
@@ -4614,12 +4616,26 @@ impl Niri {
         self.idle_notifier_state.set_is_inhibited(is_inhibited);
     }
 
-    pub fn refresh_window_states(&mut self) {
+    pub fn refresh_window_states(&mut self, backend: &Backend) {
         let _span = tracy_client::span!("Niri::refresh_window_states");
+
+        let monitors_active = self.monitors_active && backend.is_active();
+        let all_invisible = !monitors_active || self.output_state.is_empty();
 
         let config = self.config.borrow();
         self.layout.with_windows_mut(|mapped, _output| {
             mapped.update_tiled_state(config.prefer_no_csd);
+
+            // We already mark windows as visible elsewhere.
+            //
+            // The check here is to mark windows as invisible and catch various edge cases such as
+            // inactive monitors, newly mapped windows, screencast stop, etc.
+            if mapped.is_marked_visible()
+                && !mapped.is_window_cast_target()
+                && (all_invisible || !mapped.has_scanout_output())
+            {
+                mapped.mark_invisible(&self.event_loop);
+            }
         });
         drop(config);
     }
@@ -5529,7 +5545,7 @@ impl Niri {
     }
 
     pub fn update_primary_scanout_output(
-        &self,
+        &mut self,
         output: &Output,
         render_element_states: &RenderElementStates,
     ) {
@@ -5583,10 +5599,10 @@ impl Niri {
         // The reason to do this at all is that it keeps track of whether the surface is visible or
         // not in a unified way with the pointer surfaces, which makes the logic elsewhere simpler.
 
-        for mapped in self.layout.windows_for_output(output) {
+        for mapped in self.layout.windows_for_output_mut(output) {
             let win = &mapped.window;
             let offscreen_data = mapped.offscreen_data();
-            let offscreen_data = offscreen_data.as_ref();
+            let mut found_visible = false;
 
             win.with_surfaces(|surface, states| {
                 let primary_scanout_output = states
@@ -5596,7 +5612,7 @@ impl Niri {
 
                 let mut id = Id::from_wayland_resource(surface);
 
-                if let Some(data) = offscreen_data {
+                if let Some(data) = &*offscreen_data {
                     // We have offscreen data; it's likely that all surfaces are on it.
                     if data.states.element_was_presented(id.clone()) {
                         // If the surface was presented to the offscreen, use the offscreen's id.
@@ -5633,6 +5649,7 @@ impl Niri {
                     *primary_scanout_output = PrimaryScanoutOutput::default();
                     return;
                 }
+                found_visible = true;
 
                 primary_scanout_output.update_from_render_element_states(
                     id,
@@ -5642,6 +5659,20 @@ impl Niri {
                     |_, _, output, _| output,
                 );
             });
+
+            drop(offscreen_data);
+
+            if found_visible {
+                // This runs after refresh_layout(), so the pending configures have already been
+                // sent, so we need to send our own.
+                if mapped.mark_visible(&self.event_loop) {
+                    mapped.toplevel().send_pending_configure();
+                }
+            }
+            // We mark windows invisible in refresh_window_states(). For a window that just moved to
+            // a different monitor, that check had already passed, and will only run on the next
+            // event loop iteration. But that's not a big deal; the frame callback timer runs every
+            // second anyway.
         }
 
         let xray = &self.output_state[output].xray;
@@ -6775,6 +6806,15 @@ impl Niri {
             }
 
             mapped.set_is_window_cast_target(value);
+
+            if value && mapped.mark_visible(&self.event_loop) {
+                // This runs after refresh_layout(), so the pending configures have already been
+                // sent, so we need to send our own.
+                //
+                // FIXME: if this causes window rule recomputation which then changes the tiled
+                // state, the window will get two configures in a row instead of one. Oh well.
+                mapped.send_pending_configure();
+            }
         });
     }
 
