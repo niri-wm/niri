@@ -5622,6 +5622,18 @@ impl Niri {
                     // enough to fix (need an extra check).
                 }
 
+                // Clear the output if the surface wasn't presented.
+                //
+                // update_from_render_element_states() only clears if the output matches the
+                // previous scanout output, but here we know that the surface is on the current
+                // output, and can clear unconditionally.
+                //
+                // This helps with suspended state tracking (where no output means not drawn).
+                if !render_element_states.element_was_presented(id.clone()) {
+                    *primary_scanout_output = PrimaryScanoutOutput::default();
+                    return;
+                }
+
                 primary_scanout_output.update_from_render_element_states(
                     id,
                     output,
