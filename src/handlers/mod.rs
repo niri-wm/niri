@@ -70,6 +70,7 @@ use smithay::wayland::xdg_activation::{
 
 pub use crate::handlers::xdg_shell::KdeDecorationsModeState;
 use crate::input::click_grab::ClickGrab;
+use crate::input::is_bound_in_config;
 use crate::layout::workspace::WorkspaceId;
 use crate::layout::{ActivateWindow, LayoutElement};
 use crate::niri::{DndIcon, NewClient, State};
@@ -81,6 +82,7 @@ use crate::protocols::gamma_control::{GammaControlHandler, GammaControlManagerSt
 use crate::protocols::mutter_x11_interop::MutterX11InteropHandler;
 use crate::protocols::output_management::{OutputManagementHandler, OutputManagementManagerState};
 use crate::protocols::screencopy::{Screencopy, ScreencopyHandler, ScreencopyManagerState};
+use crate::protocols::xx_hotkey::{XxHotkeyHandler, XxHotkeyManagerState};
 use crate::utils::{output_size, send_scale_transform};
 
 pub const XDG_ACTIVATION_TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -845,3 +847,15 @@ impl OutputManagementHandler for State {
 }
 
 impl MutterX11InteropHandler for State {}
+
+impl XxHotkeyHandler for State {
+    fn xx_hotkey_manager_state(&mut self) -> &mut XxHotkeyManagerState {
+        &mut self.niri.xx_hotkey_state
+    }
+
+    fn is_bound_by_compositor(&self, key: niri_config::Key) -> bool {
+        let config = self.niri.config.borrow();
+        let mod_key = self.backend.mod_key(&config);
+        is_bound_in_config(&config, mod_key, key)
+    }
+}

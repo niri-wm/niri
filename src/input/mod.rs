@@ -60,6 +60,7 @@ use crate::input::click_grab::ClickGrab;
 use crate::layout::scrolling::ScrollDirection;
 use crate::layout::{ActivateWindow, LayoutElement as _};
 use crate::niri::{CastTarget, Niri, PointerVisibility, State};
+use crate::protocols::xx_hotkey::XxHotkeyManagerState;
 use crate::ui::mru::{WindowMru, WindowMruUi};
 use crate::ui::screenshot_ui::ScreenshotUi;
 use crate::utils::{center, get_monotonic_time, with_toplevel_role, CastSessionId, ResizeEdge};
@@ -751,6 +752,7 @@ impl State {
                         &config,
                         &this.niri.screenshot_ui,
                         &mut this.niri.window_mru_ui,
+                        &this.niri.xx_hotkey_state,
                         #[cfg(feature = "dbus")]
                         &this.niri.global_shortcuts_portal_binds,
                         this.niri.keyboard_focus.is_overview(),
@@ -2920,6 +2922,16 @@ impl State {
                     shell.deactivate_action(action, time, &mut self.niri.activation_state);
                 }
             }
+            Action::XxHotkeyPress(id) => {
+                let serial = SERIAL_COUNTER.next_serial();
+                let hotkeys = &mut self.niri.xx_hotkey_state;
+                hotkeys.press(id, serial.into(), time.millis());
+            }
+            Action::XxHotkeyRelease(id) => {
+                let serial = SERIAL_COUNTER.next_serial();
+                let hotkeys = &mut self.niri.xx_hotkey_state;
+                hotkeys.release(id, serial.into(), time.millis());
+            }
             Action::ForceSendFrameCallbacks => {
                 self.niri.force_send_frame_callbacks();
             }
@@ -3414,6 +3426,7 @@ impl State {
             &config,
             &self.niri.screenshot_ui,
             &mut self.niri.window_mru_ui,
+            &self.niri.xx_hotkey_state,
             #[cfg(feature = "dbus")]
             &self.niri.global_shortcuts_portal_binds,
             self.niri.keyboard_focus.is_overview(),
@@ -3477,7 +3490,10 @@ impl State {
                 }
             }
 
-            if is_mru_open || self.niri.mods_with_mouse_binds.contains(&modifiers) {
+            if is_mru_open
+                || self.niri.mods_with_mouse_binds.contains(&modifiers)
+                || self.niri.xx_hotkey_state.has_mouse_bind(modifiers)
+            {
                 if let Some(bind) = match button {
                     // Screenshot UI takes precedence over binds.
                     Some(MouseButton::Left) if self.niri.screenshot_ui.is_open() => None,
@@ -6214,6 +6230,7 @@ fn make_binds_iter<'a>(
     config: &'a Config,
     screenshot_ui: &'a ScreenshotUi,
     mru: &'a mut WindowMruUi,
+    hotkeys: &'a XxHotkeyManagerState,
     #[cfg(feature = "dbus")] global_shortcuts: &'a GlobalShortcutsPortalBinds,
     overview_focused: bool,
     mods: Modifiers,
@@ -6246,11 +6263,32 @@ fn make_binds_iter<'a>(
         .chain(mru_open_binds)
         .chain(overview_binds);
 
-    // The GlobalShortcuts portal binds go last.
+    // Binds requested by clients go last: xx-hotkey, then the GlobalShortcuts portal.
+    let all_binds = all_binds.chain(hotkeys.binds());
     #[cfg(feature = "dbus")]
     let all_binds = all_binds.chain(global_shortcuts.binds());
 
     all_binds
+}
+
+/// Returns whether the config has a bind that takes precedence over a client bind with this key.
+pub fn is_bound_in_config(config: &Config, mod_key: ModKey, key: Key) -> bool {
+    let recent_windows = &config.recent_windows;
+    let mru_binds = recent_windows.on.then_some(recent_windows.binds.iter());
+    let mut binds = config.binds.0.iter().chain(mru_binds.into_iter().flatten());
+
+    match key.trigger {
+        Trigger::Keysym(keysym) => find_bind(
+            binds,
+            mod_key,
+            Some(keysym),
+            &[],
+            key.modifiers,
+            config.input.disable_power_key_handling,
+        )
+        .is_some(),
+        trigger => binds.any(|bind| bind_matches_trigger(bind, trigger, mod_key, key.modifiers)),
+    }
 }
 
 #[cfg(test)]
