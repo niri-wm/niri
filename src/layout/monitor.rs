@@ -674,7 +674,11 @@ impl<W: LayoutElement> Monitor<W> {
                 continue;
             }
 
-            if !self.workspaces[idx].has_windows_or_name() {
+            let should_delete = (!self.options.layout.keep_empty_nontrailing_workspaces
+                || idx == self.workspaces.len() - 2)
+                && !self.workspaces[idx].has_windows_or_name();
+
+            if should_delete {
                 self.workspaces.remove(idx);
                 if self.active_workspace_idx > idx {
                     self.active_workspace_idx -= 1;
@@ -2197,14 +2201,15 @@ impl<W: LayoutElement> Monitor<W> {
         }
 
         // If there's no workspace switch in progress, there can't be any non-last non-active
-        // empty workspaces. If empty_workspace_above_first is set then the first workspace
-        // will be empty too.
+        // empty workspaces, unless keep_empty_nontrailing_workspaces is set. If
+        // empty_workspace_above_first is set then the first workspace will be empty too.
         let pre_skip = if self.options.layout.empty_workspace_above_first {
             1
         } else {
             0
         };
-        if self.workspace_switch.is_none() {
+        if self.workspace_switch.is_none() && !self.options.layout.keep_empty_nontrailing_workspaces
+        {
             for (idx, ws) in self
                 .workspaces
                 .iter()
