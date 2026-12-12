@@ -538,6 +538,10 @@ impl ForeignToplevelHandler for State {
             let window = mapped.window.clone();
             self.niri.layout.activate_window(&window);
             self.niri.layer_shell_on_demand_focus = None;
+            self.update_keyboard_focus();
+            if !self.niri.layout.interactive_move_is_active() {
+                self.maybe_warp_cursor_to_focus();
+            }
             self.niri.queue_redraw_all();
         }
     }

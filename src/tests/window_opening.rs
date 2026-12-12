@@ -3,6 +3,7 @@ use std::fmt::{self, Write as _};
 use insta::assert_snapshot;
 use niri_config::Config;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
+use smithay::utils::Point;
 
 use super::*;
 use crate::layout::LayoutElement as _;
@@ -62,6 +63,59 @@ fn simple() {
     assert_snapshot!(
         window.format_recent_configures(),
         @"size: 936 × 1048, bounds: 1888 × 1048, states: [Activated]"
+    );
+}
+
+#[test]
+fn minimize_request_sends_configure() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+
+    let id = f.add_client();
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.commit();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    window.attach_new_buffer();
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    let _ = window.recent_configures();
+
+    window.set_minimized();
+    f.double_roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    assert_snapshot!(
+        window.format_recent_configures(),
+        @"size: 936 × 1048, bounds: 1888 × 1048, states: [Activated]"
+    );
+}
+
+#[test]
+fn minimize_request_before_buffer_commit_configures_window() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+
+    let id = f.add_client();
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.commit();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    let _ = window.recent_configures();
+
+    window.set_minimized();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    assert_snapshot!(
+        window.format_recent_configures(),
+        @"size: 936 × 1048, bounds: 1888 × 1048, states: []"
     );
 }
 
@@ -889,4 +943,159 @@ post-map configures:
     settings.set_description(snapshot_desc.join("\n"));
     let _guard = settings.bind_to_scope();
     assert_snapshot!(snapshot);
+}
+
+#[test]
+fn foreign_toplevel_activate_syncs_keyboard_focus() {
+    check_foreign_toplevel_activate(Config::default(), None);
+}
+
+#[test]
+fn foreign_toplevel_activate_warps_cursor_when_enabled() {
+    let config = Config::parse_mem(
+        r#"
+    input {
+        warp-mouse-to-focus mode="center-xy"
+    }
+    "#,
+    )
+    .unwrap();
+    check_foreign_toplevel_activate(config, None);
+}
+
+#[test]
+fn foreign_toplevel_activate_does_not_warp_during_move() {
+    let config = r#"
+    input {
+        warp-mouse-to-focus mode="center-xy-always"
+    }
+    "#;
+    for phase in [DragPhase::Starting, DragPhase::Moving] {
+        check_foreign_toplevel_activate(Config::parse_mem(config).unwrap(), Some(phase));
+    }
+}
+
+enum DragPhase {
+    Starting,
+    Moving,
+}
+
+fn check_foreign_toplevel_activate(config: Config, drag_phase: Option<DragPhase>) {
+    use crate::protocols::foreign_toplevel::ForeignToplevelHandler;
+
+    let warp = config.input.warp_mouse_to_focus.is_some();
+    let mut f = Fixture::with_config(config);
+    f.add_output(1, (1920, 1080));
+    f.add_output(2, (1920, 1080));
+    f.niri_focus_output(1);
+
+    let id = f.add_client();
+
+    let w1 = f.client(id).create_window();
+    let s1 = w1.surface.clone();
+    w1.commit();
+    f.roundtrip(id);
+
+    let w1 = f.client(id).window(&s1);
+    w1.attach_new_buffer();
+    w1.set_size(200, 200);
+    w1.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    let server_s1 = f
+        .niri()
+        .layout
+        .windows()
+        .next()
+        .unwrap()
+        .1
+        .toplevel()
+        .wl_surface()
+        .clone();
+
+    f.niri_focus_output(2);
+    let w2 = f.client(id).create_window();
+    let s2 = w2.surface.clone();
+    w2.commit();
+    f.roundtrip(id);
+
+    let w2 = f.client(id).window(&s2);
+    w2.attach_new_buffer();
+    w2.set_size(200, 200);
+    w2.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    let server_s2 = f
+        .niri()
+        .layout
+        .windows()
+        .find(|(_, m)| m.toplevel().wl_surface() != &server_s1)
+        .unwrap()
+        .1
+        .toplevel()
+        .wl_surface()
+        .clone();
+
+    assert_eq!(
+        f.niri_state()
+            .niri
+            .seat
+            .get_keyboard()
+            .unwrap()
+            .current_focus()
+            .as_ref(),
+        Some(&server_s2)
+    );
+
+    let output = f.niri_output(2);
+    f.niri_state().move_cursor_to_output(&output);
+    let dragging = drag_phase.is_some();
+    if let Some(phase) = drag_phase {
+        let origin = f.niri_output(1);
+        let moving = matches!(phase, DragPhase::Moving);
+        let (delta, output, position) = if moving {
+            ((1000., 0.), output, (1800., 980.))
+        } else {
+            ((16., 0.), origin.clone(), (116., 100.))
+        };
+        let niri = f.niri();
+        let (mapped, _) = niri.layout.find_window_and_output(&server_s1).unwrap();
+        let window = mapped.window.clone();
+        let position = Point::from(position);
+        let output_loc = niri.global_space.output_geometry(&output).unwrap().loc;
+        assert!(niri.layout.interactive_move_begin(
+            window.clone(),
+            &origin,
+            Point::from((100., 100.))
+        ));
+        assert!(niri
+            .layout
+            .interactive_move_update(&window, Point::from(delta), output, position));
+        assert!(niri.layout.interactive_move_is_active());
+        assert_eq!(niri.layout.interactive_move_is_moving(), moving);
+        f.niri_state().move_cursor(output_loc.to_f64() + position);
+    }
+    let pointer = f.niri().seat.get_pointer().unwrap();
+    let pointer_location = pointer.current_location();
+
+    ForeignToplevelHandler::activate(f.niri_state(), server_s1.clone());
+
+    if warp && !dragging {
+        let target_output = f.niri_output(1);
+        assert_eq!(f.niri().output_under_cursor(), Some(target_output));
+    } else {
+        assert_eq!(pointer.current_location(), pointer_location);
+    }
+
+    // A refresh would hide a delayed focus update.
+    assert_eq!(
+        f.niri_state()
+            .niri
+            .seat
+            .get_keyboard()
+            .unwrap()
+            .current_focus()
+            .as_ref(),
+        Some(&server_s1)
+    );
 }
