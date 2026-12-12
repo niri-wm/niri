@@ -101,6 +101,29 @@ pub enum Msg {
         #[command(subcommand)]
         action: OutputAction,
     },
+    /// Create a virtual output.
+    CreateVirtualOutput {
+        /// Optional name for the created output.
+        ///
+        /// When omitted, a unique `HEADLESS-N` name is generated.
+        #[arg(long)]
+        name: Option<String>,
+        /// Width in pixels (defaults to configured mode or 1920).
+        #[arg(long)]
+        width: Option<u16>,
+        /// Height in pixels (defaults to configured mode or 1080).
+        #[arg(long)]
+        height: Option<u16>,
+        /// Refresh rate in Hz (defaults to configured mode or 60).
+        #[arg(long)]
+        refresh_rate: Option<u32>,
+    },
+    /// Remove a virtual output.
+    RemoveVirtualOutput {
+        /// Identifier of the output to remove.
+        #[arg()]
+        name: String,
+    },
     /// Start continuously receiving events from the compositor.
     EventStream,
     /// Print the version of the running niri instance.

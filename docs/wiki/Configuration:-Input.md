@@ -99,6 +99,7 @@ input {
     touch {
         // off
         map-to-output "eDP-1"
+        // map-to-focused-output
         // calibration-matrix 1.0 0.0 0.0 0.0 1.0 0.0
     }
 
@@ -291,7 +292,7 @@ Valid output names are the same as the ones used for output configuration.
 
 Settings specific to `tablet`:
 
-- `map-to-focused-output`: <sup>Since: 26.04</sup> will map the tablet to the focused output, takes precedence over `map-to-output`.
+- `map-to-focused-output`: <sup>Since: 26.04</sup> (also available on `touch` since next release) will map the device to the focused output, takes precedence over `map-to-output`.
 
 - `map-to-focused-window`: <sup>Since: next release</sup> will map the tablet to the focused window's geometry, takes precedence over `map-to-focused-output` and `map-to-output`.
 Falls back to those when no window is focused (for example, in the overview).

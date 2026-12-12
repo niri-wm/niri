@@ -1218,6 +1218,7 @@ mod tests {
 
                 touch {
                     map-to-output "eDP-1"
+                    map-to-focused-output
                 }
 
                 disable-power-key-handling
@@ -1631,6 +1632,7 @@ mod tests {
                     map_to_output: Some(
                         "eDP-1",
                     ),
+                    map_to_focused_output: true,
                 },
                 disable_power_key_handling: true,
                 warp_mouse_to_focus: Some(
@@ -1656,6 +1658,7 @@ mod tests {
                 [
                     Output {
                         off: false,
+                        create_virtual: false,
                         name: "eDP-1",
                         scale: Some(
                             FloatOrInt(
@@ -1716,6 +1719,7 @@ mod tests {
                     },
                     Output {
                         off: false,
+                        create_virtual: false,
                         name: "eDP-2",
                         scale: None,
                         transform: Normal,
@@ -1744,6 +1748,7 @@ mod tests {
                     },
                     Output {
                         off: false,
+                        create_virtual: false,
                         name: "eDP-3",
                         scale: None,
                         transform: Normal,
