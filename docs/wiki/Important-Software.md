@@ -11,7 +11,7 @@ These provide a cross-desktop API for apps to use for various things like file p
 Portals **require** [running niri as a session](./Getting-Started.md), which means through the `niri-session` script or from a display manager. You will want the following portals installed:
 
 * `xdg-desktop-portal-gtk`: implements most of the basic functionality, this is the "default fallback portal".
-* `xdg-desktop-portal-gnome`: required for screencasting support.
+* `xdg-desktop-portal-gnome`: required for screencasting support and apps using the screenshot portal (e.g., Flameshot).
 * `oo7-portal` or `gnome-keyring`: implements the Secret portal, required for certain apps to work.
 * `gnome-control-center`: required for the global shortcuts portal to work. If you want to run the GNOME Settings GUI to edit the shortcuts, run it like `XDG_CURRENT_DESKTOP=gnome gnome-control-center`.
 
