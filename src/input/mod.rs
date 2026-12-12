@@ -23,7 +23,7 @@ use smithay::backend::libinput::LibinputInputBackend;
 use smithay::desktop::layer_map_for_output;
 use smithay::input::dnd::DnDGrab;
 use smithay::input::keyboard::{
-    keysyms, FilterResult, KeyboardSource, Keysym, Layout, ModifiersState,
+    keysyms, xkb, FilterResult, KeyboardSource, Keysym, Layout, ModifiersState,
 };
 use smithay::input::pointer::{
     AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, Focus, GestureHoldBeginEvent,
@@ -768,6 +768,20 @@ impl State {
                         raw,
                         pressed,
                         modifiers,
+                        |key| {
+                            let xkb = keysym.xkb();
+                            let xkb = xkb.lock().unwrap();
+                            // SAFETY: state and keymap do not outlive the lock.
+                            unsafe {
+                                consumed_modifiers(
+                                    xkb.state(),
+                                    xkb.keymap(),
+                                    key_code,
+                                    key,
+                                    modifiers,
+                                )
+                            }
+                        },
                         this.niri.config.borrow().input.disable_power_key_handling,
                         is_inhibiting_shortcuts,
                         is_locked,
@@ -5334,6 +5348,7 @@ fn should_intercept_key<'a>(
     raw: &[Keysym],
     pressed: bool,
     mods: Modifiers,
+    consumed_modifiers: impl FnOnce(Keysym) -> Modifiers,
     disable_power_key_handling: bool,
     is_inhibiting_shortcuts: bool,
     is_locked: bool,
@@ -5351,6 +5366,7 @@ fn should_intercept_key<'a>(
         modified,
         raw,
         mods,
+        consumed_modifiers,
         disable_power_key_handling,
     );
     // If we don't have a bind, forward the key.
@@ -5404,6 +5420,7 @@ fn find_bind<'a, I: Iterator<Item = &'a Bind> + Clone>(
     modified: Option<Keysym>,
     raw: &[Keysym],
     mods: Modifiers,
+    consumed_modifiers: impl FnOnce(Keysym) -> Modifiers,
     disable_power_key_handling: bool,
 ) -> Option<Bind> {
     let _span = tracy_client::span!("find_bind");
@@ -5447,16 +5464,14 @@ fn find_bind<'a, I: Iterator<Item = &'a Bind> + Clone>(
 
     // A modifier key can trigger binds bound as the compositor mod key (`Mod`), by its own keysym
     // (like `Alt_L`), or as the modifier itself (like `Alt`). Return the first bind that matches.
-    let find = |mut bindings: I, key: Keysym| {
+    let find = |mut bindings: I, key: Keysym, effective_mods: Modifiers| {
         bindings
             .find(|bind| {
                 let bind_trigger = bind.key.trigger;
-                // Check that the bind modifiers match the held modifiers.
-                //
                 // Pass the bind's trigger itself since we'll check the trigger match below.
                 // (Note that this means mod_key is not properly checked when it matches the
                 // trigger.)
-                if !bind_matches_trigger(bind, bind_trigger, mod_key, mods) {
+                if !bind_matches_trigger(bind, bind_trigger, mod_key, effective_mods) {
                     return false;
                 }
 
@@ -5472,7 +5487,7 @@ fn find_bind<'a, I: Iterator<Item = &'a Bind> + Clone>(
                     // Check it here.
                     if (bind_trigger == Trigger::CompositorMod
                         || bind_trigger == Trigger::Modifier(mod_key))
-                        && !mods.contains(mod_key.to_modifiers())
+                        && !effective_mods.contains(mod_key.to_modifiers())
                     {
                         return false;
                     }
@@ -5497,8 +5512,31 @@ fn find_bind<'a, I: Iterator<Item = &'a Bind> + Clone>(
             .cloned()
     };
 
-    let mut keys = modified.into_iter().chain(raw.iter().copied());
-    keys.find_map(|key| find(bindings.clone(), key))
+    if let Some(key) = modified {
+        if let Some(bind) = find(bindings.clone(), key, mods) {
+            return Some(bind);
+        }
+    }
+
+    if let Some(bind) = raw
+        .iter()
+        .copied()
+        .find_map(|key| find(bindings.clone(), key, mods))
+    {
+        return Some(bind);
+    }
+
+    let key = modified?;
+    if mods.is_empty() {
+        return None;
+    }
+
+    let modified_mods = mods.difference(consumed_modifiers(key));
+    if modified_mods == mods {
+        return None;
+    }
+
+    find(bindings, key, modified_mods)
 }
 
 fn trigger_matches_keysym(trigger: Trigger, key: Keysym, mod_key: ModKey) -> bool {
@@ -5601,6 +5639,88 @@ fn modifiers_from_state(mods: ModifiersState) -> Modifiers {
         modifiers |= Modifiers::ISO_LEVEL5_SHIFT;
     }
     modifiers
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+#[allow(non_camel_case_types)]
+enum xkb_consumed_mode {
+    XKB_CONSUMED_MODE_GTK = 1,
+}
+
+extern "C" {
+    fn xkb_state_key_get_consumed_mods2(
+        state: *mut xkb::ffi::xkb_state,
+        key: xkb::ffi::xkb_keycode_t,
+        mode: xkb_consumed_mode,
+    ) -> xkb::ffi::xkb_mod_mask_t;
+}
+
+fn consumed_modifiers(
+    state: &xkb::State,
+    keymap: &xkb::Keymap,
+    key_code: xkb::Keycode,
+    key: Keysym,
+    mut held: Modifiers,
+) -> Modifiers {
+    // SAFETY: xkb_state is valid for the call.
+    let consumed_mask = unsafe {
+        xkb_state_key_get_consumed_mods2(
+            state.get_raw_ptr(),
+            key_code.raw(),
+            xkb_consumed_mode::XKB_CONSUMED_MODE_GTK,
+        )
+    };
+
+    if consumed_mask == 0 {
+        return Modifiers::empty();
+    }
+
+    // Keep Shift in letter shortcuts even when Caps Lock makes XKB return lowercase.
+    if key
+        .key_char()
+        .is_some_and(|c| c.to_lowercase().ne(c.to_uppercase()))
+    {
+        held.remove(Modifiers::SHIFT);
+    }
+
+    let mut consumed = Modifiers::empty();
+    let mut probe = None;
+    for (mod_name, flag) in [
+        (c"Control", Modifiers::CTRL),
+        (c"Shift", Modifiers::SHIFT),
+        (c"Mod1", Modifiers::ALT),
+        (c"Mod4", Modifiers::SUPER),
+        (c"Mod5", Modifiers::ISO_LEVEL3_SHIFT),
+        (c"Mod3", Modifiers::ISO_LEVEL5_SHIFT),
+    ] {
+        if !held.contains(flag) {
+            continue;
+        }
+        // SAFETY: keymap and mod_name are valid pointers.
+        let idx =
+            unsafe { xkb::ffi::xkb_keymap_mod_get_index(keymap.get_raw_ptr(), mod_name.as_ptr()) };
+        if idx >= 32 || (consumed_mask & (1 << idx)) == 0 {
+            continue;
+        }
+
+        // GTK can mark the whole chord consumed even when one modifier changes nothing.
+        let keep = !(1 << idx);
+        let probe = probe.get_or_insert_with(|| xkb::State::new(keymap));
+        probe.update_mask(
+            state.serialize_mods(xkb::STATE_MODS_DEPRESSED) & keep,
+            state.serialize_mods(xkb::STATE_MODS_LATCHED) & keep,
+            state.serialize_mods(xkb::STATE_MODS_LOCKED) & keep,
+            0,
+            0,
+            state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE),
+        );
+        if probe.key_get_one_sym(key_code) != key {
+            consumed |= flag;
+        }
+    }
+
+    consumed
 }
 
 fn should_activate_monitors<I: InputBackend>(event: &InputEvent<I>) -> bool {
@@ -6341,6 +6461,7 @@ mod tests {
             &[],
             pressed,
             mods,
+            |_| Modifiers::empty(),
             state.disable_power_key_handling,
             state.is_inhibiting,
             state.is_locked,
