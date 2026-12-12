@@ -127,6 +127,7 @@ use crate::animation::Clock;
 use crate::backend::tty::SurfaceDmabufFeedback;
 use crate::backend::{Backend, Headless, RenderResult, Tty, Winit};
 use crate::cursor::{CursorManager, CursorTextureCache, RenderCursor, XCursor};
+use crate::cursor_scale::{CursorScaleParams, CursorScaleTracker};
 #[cfg(feature = "dbus")]
 use crate::dbus::freedesktop_locale1::Locale1ToNiri;
 #[cfg(feature = "dbus")]
@@ -401,6 +402,10 @@ pub struct Niri {
     /// afterwards without going through the config again.
     pub configured_keymap: Option<KeymapFile>,
 
+    pub cursor_scale_tracker: CursorScaleTracker,
+    /// Timer waking the event loop at the cursor shake decay deadline, along with that deadline
+    /// in animation clock time.
+    pub cursor_scale_timer: Option<(RegistrationToken, Duration)>,
     pub cursor_manager: CursorManager,
     pub cursor_texture_cache: CursorTextureCache,
     pub cursor_shape_manager_state: CursorShapeManagerState,
@@ -1808,6 +1813,12 @@ impl State {
             self.niri
                 .cursor_manager
                 .reload(&config.cursor.xcursor_theme, config.cursor.xcursor_size);
+            self.niri
+                .cursor_scale_tracker
+                .reload(CursorScaleParams::from_config(
+                    config.cursor.shake.clone(),
+                    &config.animations,
+                ));
             self.niri.cursor_texture_cache.clear();
         }
 
@@ -2823,6 +2834,10 @@ impl Niri {
         seat.add_pointer();
 
         let cursor_shape_manager_state = CursorShapeManagerState::new::<State>(&display_handle);
+        let cursor_scale_tracker = CursorScaleTracker::new(
+            animation_clock.clone(),
+            CursorScaleParams::from_config(config_.cursor.shake.clone(), &config_.animations),
+        );
         let cursor_manager =
             CursorManager::new(&config_.cursor.xcursor_theme, config_.cursor.xcursor_size);
 
@@ -3037,6 +3052,8 @@ impl Niri {
             cursor_manager,
             cursor_texture_cache: Default::default(),
             cursor_shape_manager_state,
+            cursor_scale_tracker,
+            cursor_scale_timer: None,
             dnd_icon: None,
             outputs_overlapping_pointer: Vec::new(),
             pointer_contents: PointContents::default(),
@@ -4242,6 +4259,44 @@ impl Niri {
         }
     }
 
+    /// Uploads the textures of every size a cursor expansion goes through.
+    ///
+    /// Without this, each size gets imported on the frame that first needs it, stuttering the
+    /// animation. Already imported textures are only looked up, so calling this on every frame of
+    /// the expansion is cheap; the actual uploads happen on its first frame, still near 1x size.
+    fn preload_magnified_cursor_textures<R: NiriRenderer>(
+        &self,
+        renderer: &mut R,
+        icon: CursorIcon,
+        scale: i32,
+        fractional_scale: f64,
+        max_mult: f64,
+    ) {
+        let _span = tracy_client::span!("Niri::preload_magnified_cursor_textures");
+
+        let cursors =
+            self.cursor_manager
+                .magnified_cursors(icon, scale, fractional_scale, max_mult);
+        for (pixel_size, cursor) in cursors {
+            for idx in 0..cursor.frames().len() {
+                let texture = self
+                    .cursor_texture_cache
+                    .get(icon, pixel_size, scale, &cursor, idx);
+                if let Err(err) = MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    Point::<f64, Physical>::from((0., 0.)),
+                    &texture,
+                    None,
+                    None,
+                    None,
+                    Kind::Cursor,
+                ) {
+                    warn!("error preloading a cursor texture: {err:?}");
+                }
+            }
+        }
+    }
+
     pub fn render_pointer<R: NiriRenderer>(
         &self,
         renderer: &mut R,
@@ -4260,47 +4315,92 @@ impl Niri {
 
         // Get the render cursor to draw.
         let cursor_scale = output_scale.integer_scale();
-        let render_cursor = self.cursor_manager.get_render_cursor(cursor_scale);
+        let fractional_scale = output_scale.fractional_scale();
+        let render_cursor = self
+            .cursor_manager
+            .get_render_cursor(cursor_scale, fractional_scale);
 
-        let output_scale = Scale::from(output.current_scale().fractional_scale());
+        let output_scale = Scale::from(fractional_scale);
 
         match render_cursor {
             RenderCursor::Hidden => (),
             RenderCursor::Surface { surface, hotspot } => {
-                let pointer_pos =
+                let mult = self.cursor_manager.size_multiplier() as f64;
+                let surface_top_left =
                     (pointer_pos - hotspot.to_f64()).to_physical_precise_round(output_scale);
 
-                push_elements_from_surface_tree(
-                    renderer,
-                    &surface,
-                    pointer_pos,
-                    output_scale,
-                    1.,
-                    Kind::Cursor,
-                    &mut |elem| push(elem.into()),
-                );
+                if (mult - 1.0).abs() < 0.001 {
+                    push_elements_from_surface_tree(
+                        renderer,
+                        &surface,
+                        surface_top_left,
+                        output_scale,
+                        1.,
+                        Kind::Cursor,
+                        &mut |elem| push(elem.into()),
+                    );
+                } else {
+                    let anchor: Point<i32, Physical> =
+                        pointer_pos.to_physical_precise_round(output_scale);
+                    push_elements_from_surface_tree(
+                        renderer,
+                        &surface,
+                        surface_top_left,
+                        output_scale,
+                        1.,
+                        Kind::Cursor,
+                        &mut |elem| {
+                            let scaled = RescaleRenderElement::from_element(elem, anchor, mult);
+                            push(scaled.into());
+                        },
+                    );
+                }
             }
             RenderCursor::Named {
                 icon,
                 scale,
                 cursor,
+                pixel_size,
+                rescale,
             } => {
+                if let Some(max_mult) = self.cursor_scale_tracker.expansion_target() {
+                    self.preload_magnified_cursor_textures(
+                        renderer,
+                        icon,
+                        scale,
+                        fractional_scale,
+                        max_mult,
+                    );
+                }
+
                 let (idx, frame) = cursor.frame(self.start_time.elapsed().as_millis() as u32);
                 let hotspot = XCursor::hotspot(frame).to_logical(scale);
-                let pointer_pos =
+                let element_pos =
                     (pointer_pos - hotspot.to_f64()).to_physical_precise_round(output_scale);
 
-                let texture = self.cursor_texture_cache.get(icon, scale, &cursor, idx);
+                let texture = self
+                    .cursor_texture_cache
+                    .get(icon, pixel_size, scale, &cursor, idx);
                 match MemoryRenderBufferRenderElement::from_buffer(
                     renderer,
-                    pointer_pos,
+                    element_pos,
                     &texture,
                     None,
                     None,
                     None,
                     Kind::Cursor,
                 ) {
-                    Ok(element) => push(element.into()),
+                    Ok(element) => {
+                        if (rescale - 1.0).abs() < 0.001 {
+                            push(element.into());
+                        } else {
+                            let anchor: Point<i32, Physical> =
+                                pointer_pos.to_physical_precise_round(output_scale);
+                            let scaled =
+                                RescaleRenderElement::from_element(element, anchor, rescale);
+                            push(scaled.into());
+                        }
+                    }
                     Err(err) => {
                         warn!("error importing a cursor texture: {err:?}");
                     }
@@ -4410,6 +4510,10 @@ impl Niri {
                 })
                 .to_f64();
 
+                // Expand bbox by the magnify multiplier around the hotspot so that overlap
+                // detection covers the scaled surface cursor.
+                let mult = f64::from(self.cursor_manager.size_multiplier());
+
                 // FIXME we basically need to pick the largest scale factor across the overlapping
                 // outputs, this is how it's usually done in clients as well.
                 let mut cursor_scale = 1.;
@@ -4430,6 +4534,10 @@ impl Niri {
                         + geo.loc;
                     let mut bbox = bbox_from_surface_tree(surface, (0, 0)).to_f64();
                     bbox.loc += surface_pos;
+                    if mult > 1.01 {
+                        bbox.loc = pointer_pos + (bbox.loc - pointer_pos).upscale(mult);
+                        bbox.size = bbox.size.upscale(mult);
+                    }
 
                     if let Some(mut overlap) = geo.intersection(bbox) {
                         overlaps = true;
@@ -4513,8 +4621,11 @@ impl Niri {
                     let cursor_scale = output.current_scale().integer_scale();
                     let cursor = self
                         .cursor_manager
-                        .get_cursor_with_name(icon, cursor_scale)
-                        .unwrap_or_else(|| self.cursor_manager.get_default_cursor(cursor_scale));
+                        .get_cursor_with_name(icon, cursor_scale, output_scale)
+                        .unwrap_or_else(|| {
+                            self.cursor_manager
+                                .get_default_cursor(cursor_scale, output_scale)
+                        });
 
                     // There's no cursor surface, but there might be a DnD icon.
                     if let Some(dnd_icon) = &self.dnd_icon {
@@ -4683,6 +4794,20 @@ impl Niri {
         self.exit_confirm_dialog.advance_animations();
         self.screenshot_ui.advance_animations();
         self.window_mru_ui.advance_animations();
+
+        let cursor_changed = self
+            .cursor_scale_tracker
+            .advance_animations(&mut self.cursor_manager);
+
+        if cursor_changed {
+            // FIXME: can be more granular.
+            self.queue_redraw_all();
+        }
+
+        if self.cursor_scale_tracker.has_animations() {
+            self.queue_redraw_all();
+        }
+        self.arm_cursor_scale_timer();
 
         for state in self.output_state.values_mut() {
             if let Some(transition) = &mut state.screen_transition {
@@ -5284,6 +5409,11 @@ impl Niri {
         // Freeze the clock at the target time.
         self.clock.set_unadjusted(target_presentation_time);
 
+        // Sample the cursor magnification at the target time too, like the layout animations,
+        // so that its steps follow the frame timing rather than whenever the event loop woke up.
+        self.cursor_scale_tracker
+            .advance_animations(&mut self.cursor_manager);
+
         // Update render elements unconditionally as they may be used to draw screencasts later.
         self.update_render_elements(Some(output));
 
@@ -5304,6 +5434,7 @@ impl Niri {
             state.unfinished_animations_remain |= self
                 .cursor_manager
                 .is_current_cursor_animated(output.current_scale().integer_scale());
+            state.unfinished_animations_remain |= self.cursor_scale_tracker.has_animations();
 
             // Also check layer surfaces.
             if !state.unfinished_animations_remain {
@@ -7855,6 +7986,42 @@ impl Niri {
         }
     }
 
+    /// Makes sure the event loop wakes up at the cursor shake decay deadline.
+    ///
+    /// While the cursor sits expanded there is nothing to redraw, so with an idle pointer nothing
+    /// else would call `advance_animations()` to start the shrink.
+    fn arm_cursor_scale_timer(&mut self) {
+        let Some(deadline) = self.cursor_scale_tracker.next_wakeup() else {
+            return;
+        };
+
+        // Pointer motion only pushes the deadline later, so an already armed earlier timer is
+        // fine: when it fires early, advance_animations() re-arms for the new deadline.
+        if let Some((token, armed)) = self.cursor_scale_timer {
+            if armed <= deadline {
+                return;
+            }
+            self.event_loop.remove(token);
+            self.cursor_scale_timer = None;
+        }
+
+        let rate = self.clock.rate();
+        if rate <= 0. {
+            return;
+        }
+        let remaining = deadline.saturating_sub(self.clock.now());
+        let timer = Timer::from_duration(remaining.div_f64(rate));
+        let token = self
+            .event_loop
+            .insert_source(timer, |_, _, state| {
+                // Waking up is enough: the loop then runs advance_animations().
+                state.niri.cursor_scale_timer = None;
+                TimeoutAction::Drop
+            })
+            .unwrap();
+        self.cursor_scale_timer = Some((token, deadline));
+    }
+
     pub fn reset_pointer_inactivity_timer(&mut self) {
         if self.pointer_inactivity_timer_got_reset {
             return;
@@ -7981,7 +8148,9 @@ fn scale_relocate_crop<E: Element>(
 niri_render_elements! {
     PointerRenderElements<R> => {
         Wayland = WaylandSurfaceRenderElement<R>,
+        WaylandRescaled = RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
         NamedPointer = MemoryRenderBufferRenderElement<R>,
+        NamedPointerRescaled = RescaleRenderElement<MemoryRenderBufferRenderElement<R>>,
     }
 }
 
