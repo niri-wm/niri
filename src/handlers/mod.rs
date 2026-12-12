@@ -15,6 +15,7 @@ use std::time::Duration;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::drm::DrmNode;
 use smithay::backend::input::{InputEvent, TabletToolDescriptor};
+use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::desktop::{PopupKind, PopupManager};
 use smithay::input::dnd::{self, DnDGrab, DndGrabHandler, DndTarget};
 use smithay::input::pointer::{self, CursorIcon, CursorImageStatus, Focus, PointerHandle};
@@ -24,6 +25,7 @@ use smithay::output::Output;
 use smithay::reexports::rustix::fs::{fcntl_setfl, OFlags};
 use smithay::reexports::wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
+use smithay::reexports::wayland_server::protocol::wl_pointer::WlPointer;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Logical, Point, Rectangle, Serial};
@@ -41,8 +43,9 @@ use smithay::wayland::keyboard_shortcuts_inhibit::{
 };
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::pointer_constraints::{
-    with_pointer_constraint, ConstraintRemove, PointerConstraintsHandler,
+    with_pointer_constraint, ConstraintRemove, PointerConstraint, PointerConstraintsHandler,
 };
+use smithay::wayland::pointer_warp::PointerWarpHandler;
 use smithay::wayland::security_context::{
     SecurityContext, SecurityContextHandler, SecurityContextListenerSource,
 };
@@ -220,6 +223,71 @@ impl PointerConstraintsHandler for State {
             // FIXME: redraw only outputs overlapping the cursor.
             self.niri.queue_redraw_all();
         }
+    }
+}
+
+impl PointerWarpHandler for State {
+    fn warp_pointer(
+        &mut self,
+        surface: WlSurface,
+        _pointer: WlPointer,
+        pos: Point<f64, Logical>,
+        serial: Serial,
+    ) {
+        let pointer = self.niri.seat.get_pointer().unwrap();
+
+        // check 1: serial must match the latest pointer enter.
+        if pointer.last_enter() != Some(serial) {
+            return;
+        }
+
+        // check 2: the surface client must have pointer focus.
+        let Some(focus) = pointer.current_focus() else {
+            return;
+        };
+        if focus.client() != surface.client() {
+            return;
+        }
+
+        // check 3: only warp within the surface under the pointer.
+        // FIXME: support warping to other surfaces of the client (popups, subsurfaces).
+        let Some((under, origin)) = &self.niri.pointer_contents.surface else {
+            return;
+        };
+        if *under != surface {
+            return;
+        }
+        let origin = *origin;
+
+        // check 4: the position must be inside the surface.
+        let Some(size) = with_renderer_surface_state(&surface, |s| s.surface_size()).flatten()
+        else {
+            return;
+        };
+        if !Rectangle::from_size(size.to_f64()).contains(pos) {
+            return;
+        }
+
+        // check 5: don't let a warp escape an active confinement.
+        let escapes_confine = with_pointer_constraint(&surface, &pointer, |constraint| {
+            let Some(constraint) = constraint else {
+                return false;
+            };
+            if !constraint.is_active() {
+                return false;
+            }
+            let PointerConstraint::Confined(confined) = &*constraint else {
+                return false;
+            };
+            confined
+                .region()
+                .is_some_and(|region| !region.contains(pos.to_i32_round()))
+        });
+        if escapes_confine {
+            return;
+        }
+
+        self.move_cursor(origin + pos);
     }
 }
 
