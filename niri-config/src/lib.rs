@@ -50,7 +50,9 @@ pub use crate::binds::*;
 pub use crate::debug::Debug;
 pub use crate::error::{ConfigIncludeError, ConfigParseResult};
 pub use crate::gestures::Gestures;
-pub use crate::input::{Input, ModKey, ScrollMethod, TrackLayout, WarpMouseToFocusMode, Xkb};
+pub use crate::input::{
+    Input, ModKey, ScrollMethod, TrackLayout, WakeMonitors, WakeSource, WarpMouseToFocusMode, Xkb,
+};
 pub use crate::layer_rule::LayerRule;
 pub use crate::layout::*;
 pub use crate::misc::*;
@@ -1221,6 +1223,10 @@ mod tests {
                 }
 
                 disable-power-key-handling
+                wake-monitors {
+                    keyboard
+                    pointer-button
+                }
 
                 warp-mouse-to-focus
                 focus-follows-mouse
@@ -1633,6 +1639,17 @@ mod tests {
                     ),
                 },
                 disable_power_key_handling: true,
+                wake_monitors: Some(
+                    WakeMonitors {
+                        keyboard: true,
+                        pointer_button: true,
+                        pointer_move: false,
+                        pointer_scroll: false,
+                        gesture: false,
+                        touch: false,
+                        tablet: false,
+                    },
+                ),
                 warp_mouse_to_focus: Some(
                     WarpMouseToFocus {
                         mode: None,
