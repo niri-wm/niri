@@ -196,6 +196,21 @@ cursor {
 }
 ```
 
+#### `trail`
+
+If set, draws a short, fading motion trail behind the cursor as it moves. Off by default.
+
+```kdl
+cursor {
+    trail
+}
+```
+
+> [!NOTE]
+> The live cursor can still scan out through the hardware cursor plane as usual. The trail copies
+> behind it cannot (only one cursor-plane element is allowed per frame), so they're composited in
+> software, which costs a little extra GPU time while the cursor is moving.
+
 ### `overview`
 
 <sup>Since: 25.05</sup>
