@@ -4170,10 +4170,14 @@ impl Niri {
 
     pub fn output_for_touch(&self) -> Option<&Output> {
         let config = self.config.borrow();
-        let map_to_output = config.input.touch.map_to_output.as_ref();
-        map_to_output
-            .and_then(|name| self.output_by_name_match(name))
-            .or_else(|| self.global_space.outputs().next())
+        if config.input.touch.map_to_focused_output {
+            self.layout.active_output()
+        } else {
+            let map_to_output = config.input.touch.map_to_output.as_ref();
+            map_to_output
+                .and_then(|name| self.output_by_name_match(name))
+                .or_else(|| self.global_space.outputs().next())
+        }
     }
 
     pub fn output_by_name_match(&self, target: &str) -> Option<&Output> {
