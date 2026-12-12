@@ -12,6 +12,7 @@ mod fullscreen;
 mod layer_shell;
 mod pointer_warping;
 mod remove_output;
+mod screenshot;
 mod transactions;
 mod virtual_pointer;
 mod window_opening;
