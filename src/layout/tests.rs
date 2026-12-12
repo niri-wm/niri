@@ -527,7 +527,11 @@ enum Op {
         id: Option<usize>,
     },
     ConsumeWindowIntoColumn,
+    ConsumeWindowIntoColumnLeft,
     ExpelWindowFromColumn,
+    ExpelWindowFromColumnLeft,
+    ExpelFocusedWindowFromColumn,
+    ExpelFocusedWindowFromColumnLeft,
     SwapWindowInDirection {
         #[proptest(strategy = "arbitrary_scroll_direction()")]
         direction: ScrollDirection,
@@ -1245,7 +1249,11 @@ impl Op {
                 layout.consume_or_expel_window_right(id.as_ref());
             }
             Op::ConsumeWindowIntoColumn => layout.consume_into_column(),
+            Op::ConsumeWindowIntoColumnLeft => layout.consume_into_column_left(),
             Op::ExpelWindowFromColumn => layout.expel_from_column(),
+            Op::ExpelWindowFromColumnLeft => layout.expel_from_column_left(),
+            Op::ExpelFocusedWindowFromColumn => layout.expel_focused_from_column(),
+            Op::ExpelFocusedWindowFromColumnLeft => layout.expel_focused_from_column_left(),
             Op::SwapWindowInDirection { direction, focus } => {
                 layout.swap_window_in_direction(direction, focus)
             }
@@ -1956,7 +1964,11 @@ fn operations_dont_panic() {
         Op::MoveColumnLeftOrToMonitorLeft(0),
         Op::MoveColumnRightOrToMonitorRight(1),
         Op::ConsumeWindowIntoColumn,
+        Op::ConsumeWindowIntoColumnLeft,
         Op::ExpelWindowFromColumn,
+        Op::ExpelWindowFromColumnLeft,
+        Op::ExpelFocusedWindowFromColumn,
+        Op::ExpelFocusedWindowFromColumnLeft,
         Op::CenterColumn,
         Op::FocusWorkspaceDown,
         Op::FocusWorkspaceUp,
@@ -2160,7 +2172,11 @@ fn operations_from_starting_state_dont_panic() {
         Op::MoveColumnLeftOrToMonitorLeft(0),
         Op::MoveColumnRightOrToMonitorRight(1),
         Op::ConsumeWindowIntoColumn,
+        Op::ConsumeWindowIntoColumnLeft,
         Op::ExpelWindowFromColumn,
+        Op::ExpelWindowFromColumnLeft,
+        Op::ExpelFocusedWindowFromColumn,
+        Op::ExpelFocusedWindowFromColumnLeft,
         Op::CenterColumn,
         Op::FocusWorkspaceDown,
         Op::FocusWorkspaceUp,
