@@ -1077,7 +1077,7 @@ pub struct BackgroundEffectRule {
     #[knuffel(child, unwrap(argument))]
     pub blur: Option<bool>,
     #[knuffel(child, unwrap(argument))]
-    pub ignore_opacity: Option<crate::utils::BoolOrFloat>,
+    pub ignore_alpha: Option<crate::utils::BoolOrFloat>,
     #[knuffel(child, unwrap(argument))]
     pub noise: Option<FloatOrInt<0, 1000>>,
     #[knuffel(child, unwrap(argument))]
@@ -1102,10 +1102,10 @@ pub struct BackgroundEffect {
     /// - `Some(true)`: always blur
     pub blur: Option<bool>,
 
-    /// Alpha threshold for blur. When set, pixels of the surface with alpha `<=` this value
-    /// do not get a blurred backdrop. `None` disables alpha-masking. `Some(0.0)` matches the
-    /// historical `ignore-opacity true` behavior (only fully-transparent pixels excluded).
-    pub ignore_opacity: Option<f64>,
+    /// Alpha threshold for background effects. When set, pixels of the surface with alpha `<=`
+    /// this value do not get a background effect. `None` disables alpha-masking. `Some(0.0)`
+    /// (also set by `ignore-alpha true`) skips only fully-transparent pixels.
+    pub ignore_alpha: Option<f64>,
 
     pub noise: Option<f64>,
     pub saturation: Option<f64>,
@@ -1115,8 +1115,8 @@ impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
     fn merge_with(&mut self, part: &BackgroundEffectRule) {
         merge_clone_opt!((self, part), xray, blur);
 
-        if let Some(x) = part.ignore_opacity {
-            self.ignore_opacity = x.threshold();
+        if let Some(x) = part.ignore_alpha {
+            self.ignore_alpha = x.threshold();
         }
 
         if let Some(x) = part.noise {
@@ -1374,5 +1374,136 @@ mod tests {
         )
         "
         );
+    }
+
+    #[test]
+    fn parse_and_merge_background_effect_ignore_alpha() {
+        use crate::BoolOrFloat;
+
+        let config = Config::parse_mem(
+            r#"
+            layer-rule {
+                background-effect {
+                    ignore-alpha true
+                }
+            }
+            layer-rule {
+                background-effect {
+                    blur true
+                }
+            }
+            layer-rule {
+                background-effect {
+                    ignore-alpha 0.25
+                }
+            }
+            layer-rule {
+                background-effect {
+                    ignore-alpha false
+                }
+            }
+            layer-rule {
+                background-effect {
+                    ignore-alpha 0
+                }
+            }
+            layer-rule {
+                background-effect {
+                    ignore-alpha 1
+                }
+            }
+            layer-rule {
+                background-effect {
+                    ignore-alpha 0.0
+                }
+            }
+            layer-rule {
+                background-effect {
+                    ignore-alpha 1.0
+                }
+            }
+            window-rule {
+                background-effect {
+                    ignore-alpha 0.5
+                }
+                popups {
+                    background-effect {
+                        ignore-alpha true
+                    }
+                }
+            }
+            "#,
+        )
+        .unwrap();
+
+        let parsed: Vec<_> = config
+            .layer_rules
+            .iter()
+            .map(|r| r.background_effect.ignore_alpha)
+            .collect();
+        assert_eq!(
+            parsed,
+            vec![
+                Some(BoolOrFloat::True),
+                None,
+                Some(BoolOrFloat::Threshold(0.25)),
+                Some(BoolOrFloat::False),
+                Some(BoolOrFloat::Threshold(0.0)),
+                Some(BoolOrFloat::Threshold(1.0)),
+                Some(BoolOrFloat::Threshold(0.0)),
+                Some(BoolOrFloat::Threshold(1.0)),
+            ]
+        );
+
+        let mut merged = BackgroundEffect::default();
+        merged.merge_with(&config.layer_rules[0].background_effect);
+        assert_eq!(merged.ignore_alpha, Some(0.0));
+        // Omitting ignore-alpha in a subsequent rule preserves the previous value.
+        merged.merge_with(&config.layer_rules[1].background_effect);
+        assert_eq!(merged.ignore_alpha, Some(0.0));
+        assert_eq!(merged.blur, Some(true));
+        // Numeric threshold overrides `true`.
+        merged.merge_with(&config.layer_rules[2].background_effect);
+        assert_eq!(merged.ignore_alpha, Some(0.25));
+        // `false` overrides and disables alpha-masking.
+        merged.merge_with(&config.layer_rules[3].background_effect);
+        assert_eq!(merged.ignore_alpha, None);
+        // `0` and `1` integer thresholds.
+        merged.merge_with(&config.layer_rules[4].background_effect);
+        assert_eq!(merged.ignore_alpha, Some(0.0));
+        merged.merge_with(&config.layer_rules[5].background_effect);
+        assert_eq!(merged.ignore_alpha, Some(1.0));
+
+        // Window rules and popups share BackgroundEffectRule.
+        assert_eq!(
+            config.window_rules[0].background_effect.ignore_alpha,
+            Some(BoolOrFloat::Threshold(0.5))
+        );
+        assert_eq!(
+            config.window_rules[0].popups.background_effect.ignore_alpha,
+            Some(BoolOrFloat::True)
+        );
+    }
+
+    #[test]
+    fn reject_invalid_background_effect_ignore_alpha() {
+        let invalid_cases = [
+            "layer-rule { background-effect { ignore-alpha -0.1 } }",
+            "layer-rule { background-effect { ignore-alpha 1.1 } }",
+            "layer-rule { background-effect { ignore-alpha -1 } }",
+            "layer-rule { background-effect { ignore-alpha 2 } }",
+            "layer-rule { background-effect { ignore-alpha \"0.5\" } }",
+            "layer-rule { background-effect { ignore-alpha null } }",
+            "layer-rule { background-effect { ignore-alpha 1e309 } }",
+            "layer-rule { background-effect { ignore-alpha } }",
+            "layer-rule { background-effect { ignore-alpha (foo)0.5 } }",
+        ];
+
+        for case in invalid_cases {
+            assert!(
+                Config::parse_mem(case).is_err(),
+                "expected config parse error for: {case}"
+            );
+        }
     }
 }

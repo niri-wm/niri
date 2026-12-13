@@ -6,7 +6,7 @@ use glam::{Mat3, Vec2};
 use niri_config::CornerRadius;
 use smithay::backend::renderer::element::{Element, Id, RenderElement};
 use smithay::backend::renderer::gles::{
-    ffi, GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
+    GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
 };
 use smithay::backend::renderer::utils::{CommitCounter, OpaqueRegions};
 use smithay::backend::renderer::Color32F;
@@ -14,7 +14,7 @@ use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
-use crate::render_helpers::background_effect::{AlphaMask, RenderParams};
+use crate::render_helpers::background_effect::{with_bound_alpha_mask, AlphaMask, RenderParams};
 use crate::render_helpers::effect_buffer::EffectBuffer;
 use crate::render_helpers::renderer::AsGlesFrame as _;
 use crate::render_helpers::shaders::{mat3_uniform, Shaders};
@@ -87,7 +87,9 @@ pub struct XrayElement {
 #[derive(Debug, Clone)]
 struct XrayAlphaMask {
     surface_tex: GlesTexture,
-    surface_to_geo: Mat3,
+    input_to_surface: Mat3,
+    uv_bounds: [f32; 4],
+    texel_size: [f32; 2],
     threshold: f32,
 }
 
@@ -127,7 +129,11 @@ impl Xray {
         let geo_in_backdrop = Rectangle::new(pos_in_backdrop, params.geometry.size.upscale(zoom));
 
         let clip_to_surface = alpha_mask.as_ref().and_then(|mask| {
-            if mask.surface_geo.size.w <= 0. || mask.surface_geo.size.h <= 0. {
+            if mask.surface_geo.size.w <= 0.
+                || mask.surface_geo.size.h <= 0.
+                || clip_geo.size.w <= 0.
+                || clip_geo.size.h <= 0.
+            {
                 return None;
             }
             let surface_size = Vec2::new(
@@ -138,12 +144,19 @@ impl Xray {
             let surface_loc =
                 Vec2::new(mask.surface_geo.loc.x as f32, mask.surface_geo.loc.y as f32);
             let clip_size_v = Vec2::new(clip_geo.size.w as f32, clip_geo.size.h as f32);
-            // clip_to_surface(p) = (clip_geo.loc + p * clip_geo.size - surface_geo.loc) /
-            // surface_geo.size
-            let m = Mat3::from_scale(Vec2::ONE / surface_size)
+            // Map normalized clip_geo coords [0, 1]^2 -> normalized surface_geo coords [0, 1]^2
+            // -> surface_tex UV coordinates.
+            let m = mask.surface_to_tex
+                * Mat3::from_scale(Vec2::ONE / surface_size)
                 * Mat3::from_translation(clip_loc - surface_loc)
                 * Mat3::from_scale(clip_size_v);
-            Some((m, mask.surface_tex.clone(), mask.threshold))
+            Some((
+                m,
+                mask.surface_tex.clone(),
+                mask.uv_bounds,
+                mask.texel_size,
+                mask.threshold,
+            ))
         });
 
         let mut backdrop = self.backdrop[ctx.target as usize].borrow_mut();
@@ -218,9 +231,11 @@ impl Xray {
                 let alpha_mask =
                     clip_to_surface
                         .as_ref()
-                        .map(|(m, tex, threshold)| XrayAlphaMask {
+                        .map(|(m, tex, uv_bounds, texel_size, threshold)| XrayAlphaMask {
                             surface_tex: tex.clone(),
-                            surface_to_geo: *m * input_to_clip_geo,
+                            input_to_surface: *m * input_to_clip_geo,
+                            uv_bounds: *uv_bounds,
+                            texel_size: *texel_size,
                             threshold: *threshold,
                         });
 
@@ -275,13 +290,16 @@ impl Xray {
             let input_to_clip_geo = Mat3::from_scale(buf_size / clip_geo_size)
                 * Mat3::from_translation(-clip_pos_in_backdrop / buf_size);
 
-            let alpha_mask = clip_to_surface
-                .as_ref()
-                .map(|(m, tex, threshold)| XrayAlphaMask {
-                    surface_tex: tex.clone(),
-                    surface_to_geo: *m * input_to_clip_geo,
-                    threshold: *threshold,
-                });
+            let alpha_mask =
+                clip_to_surface
+                    .as_ref()
+                    .map(|(m, tex, uv_bounds, texel_size, threshold)| XrayAlphaMask {
+                        surface_tex: tex.clone(),
+                        input_to_surface: *m * input_to_clip_geo,
+                        uv_bounds: *uv_bounds,
+                        texel_size: *texel_size,
+                        threshold: *threshold,
+                    });
 
             let elem = XrayElement {
                 buffer: self.backdrop[ctx.target as usize].clone(),
@@ -306,11 +324,18 @@ impl Xray {
 }
 
 impl XrayElement {
-    fn compute_uniforms(&self) -> [Uniform<'static>; 11] {
-        let (surface_to_geo, alpha_mask_enabled, alpha_threshold) = match &self.alpha_mask {
-            Some(mask) => (mask.surface_to_geo, 1i32, mask.threshold),
-            None => (Mat3::IDENTITY, 0i32, 0.0),
-        };
+    fn compute_uniforms(&self) -> [Uniform<'static>; 13] {
+        let (input_to_surface, uv_bounds, texel_size, alpha_mask_enabled, alpha_threshold) =
+            match &self.alpha_mask {
+                Some(mask) => (
+                    mask.input_to_surface,
+                    mask.uv_bounds,
+                    mask.texel_size,
+                    1i32,
+                    mask.threshold,
+                ),
+                None => (Mat3::IDENTITY, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0], 0i32, 0.0),
+            };
 
         [
             Uniform::new("niri_scale", self.scale),
@@ -320,7 +345,9 @@ impl XrayElement {
             Uniform::new("noise", self.noise),
             Uniform::new("saturation", self.saturation),
             Uniform::new("bg_color", self.bg_color.components()),
-            mat3_uniform("surface_to_geo", surface_to_geo),
+            mat3_uniform("input_to_surface", input_to_surface),
+            Uniform::new("surface_uv_bounds", uv_bounds),
+            Uniform::new("surface_texel_size", texel_size),
             Uniform::new("alpha_mask_enabled", alpha_mask_enabled),
             Uniform::new("alpha_threshold", alpha_threshold),
             // Sampler uniform: read `surface_tex` from texture unit 1.
@@ -399,53 +426,26 @@ impl RenderElement<GlesRenderer> for XrayElement {
         let uniforms = self.program.is_some().then(|| self.compute_uniforms());
         let uniforms = uniforms.as_ref().map_or(&[][..], |x| &x[..]);
 
-        let surface_tex_id = self
+        let surface_tex = self
             .alpha_mask
             .as_ref()
             .filter(|_| self.program.is_some())
-            .map(|m| m.surface_tex.tex_id());
-        if let Some(tex_id) = surface_tex_id {
-            frame.with_context(|gl| unsafe {
-                gl.ActiveTexture(ffi::TEXTURE1);
-                gl.BindTexture(ffi::TEXTURE_2D, tex_id);
-                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
-                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
-                gl.TexParameteri(
-                    ffi::TEXTURE_2D,
-                    ffi::TEXTURE_WRAP_S,
-                    ffi::CLAMP_TO_EDGE as i32,
-                );
-                gl.TexParameteri(
-                    ffi::TEXTURE_2D,
-                    ffi::TEXTURE_WRAP_T,
-                    ffi::CLAMP_TO_EDGE as i32,
-                );
-                gl.ActiveTexture(ffi::TEXTURE0);
-            })?;
-        }
+            .map(|m| &m.surface_tex);
 
-        let result = frame.render_texture_from_to(
-            &texture,
-            src,
-            dst,
-            damage,
-            // FIXME: opaque regions need to be filtered like damage.
-            &[],
-            Transform::Normal,
-            1.,
-            self.program.as_ref(),
-            uniforms,
-        );
-
-        if surface_tex_id.is_some() {
-            frame.with_context(|gl| unsafe {
-                gl.ActiveTexture(ffi::TEXTURE1);
-                gl.BindTexture(ffi::TEXTURE_2D, 0);
-                gl.ActiveTexture(ffi::TEXTURE0);
-            })?;
-        }
-
-        result
+        with_bound_alpha_mask(frame, surface_tex, |frame| {
+            frame.render_texture_from_to(
+                &texture,
+                src,
+                dst,
+                damage,
+                // FIXME: opaque regions need to be filtered like damage.
+                &[],
+                Transform::Normal,
+                1.,
+                self.program.as_ref(),
+                uniforms,
+            )
+        })
     }
 }
 

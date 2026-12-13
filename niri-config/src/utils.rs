@@ -120,7 +120,8 @@ impl<S: knuffel::traits::ErrorSpan> knuffel::DecodeScalar<S> for BoolOrFloat {
             knuffel::ast::Literal::Decimal(ref value) => match value.try_into() {
                 Ok(v) => {
                     if (0.0..=1.0).contains(&v) {
-                        Ok(BoolOrFloat::Threshold(v))
+                        // Normalize -0.0 to 0.0.
+                        Ok(BoolOrFloat::Threshold(if v == 0.0 { 0.0 } else { v }))
                     } else {
                         ctx.emit_error(DecodeError::conversion(
                             val,

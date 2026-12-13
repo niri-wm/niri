@@ -2414,7 +2414,7 @@ mod tests {
                     background_effect: BackgroundEffectRule {
                         xray: None,
                         blur: None,
-                        ignore_opacity: None,
+                        ignore_alpha: None,
                         noise: None,
                         saturation: None,
                     },
@@ -2424,7 +2424,7 @@ mod tests {
                         background_effect: BackgroundEffectRule {
                             xray: None,
                             blur: None,
-                            ignore_opacity: None,
+                            ignore_alpha: None,
                             noise: None,
                             saturation: None,
                         },
@@ -2471,7 +2471,7 @@ mod tests {
                     background_effect: BackgroundEffectRule {
                         xray: None,
                         blur: None,
-                        ignore_opacity: None,
+                        ignore_alpha: None,
                         noise: None,
                         saturation: None,
                     },
@@ -2481,7 +2481,7 @@ mod tests {
                         background_effect: BackgroundEffectRule {
                             xray: None,
                             blur: None,
-                            ignore_opacity: None,
+                            ignore_alpha: None,
                             noise: None,
                             saturation: None,
                         },
