@@ -631,7 +631,7 @@ impl Niri {
                 continue;
             };
 
-            let mut windows = self.layout.windows_for_output(output);
+            let mut windows = self.layout.windows_owned_by_output(output);
             let Some(mapped) = windows.find(|win| win.id().get() == id) else {
                 continue;
             };
