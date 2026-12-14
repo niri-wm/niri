@@ -671,6 +671,15 @@ impl ForeignToplevelHandler for State {
             let window = mapped.window.clone();
             self.niri.layout.activate_window(&window);
             self.niri.layer_shell_on_demand_focus = None;
+            self.update_keyboard_focus();
+            // Explicit grabs can treat a warp as user motion.
+            let pointer = self.niri.seat.get_pointer().unwrap();
+            let explicit_grab = pointer
+                .with_grab(|_, grab| !grab.is::<ClickGrab<_>>())
+                .unwrap_or(false);
+            if !self.niri.layout.interactive_move_is_active() && !explicit_grab {
+                self.maybe_warp_cursor_to_focus();
+            }
             self.niri.queue_redraw_all();
         }
     }
