@@ -4532,6 +4532,10 @@ impl<W: LayoutElement> Layout<W> {
         move_.output == *output
     }
 
+    pub(crate) fn interactive_move_is_active(&self) -> bool {
+        self.interactive_move.is_some()
+    }
+
     pub fn interactive_move_is_moving(&self) -> bool {
         matches!(
             &self.interactive_move,

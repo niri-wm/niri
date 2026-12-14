@@ -18,7 +18,7 @@ fn format_window_sizes(niri: &Niri) -> String {
     buf
 }
 
-fn create_window(f: &mut Fixture, id: ClientId, w: u16, h: u16) -> WlSurface {
+pub(super) fn create_window(f: &mut Fixture, id: ClientId, w: u16, h: u16) -> WlSurface {
     let window = f.client(id).create_window();
     let surface = window.surface.clone();
     window.commit();
