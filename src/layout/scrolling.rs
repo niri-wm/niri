@@ -4672,8 +4672,31 @@ impl<W: LayoutElement> Column<W> {
         let working_size = self.working_area.size;
         let extra_size = self.extra_size();
 
+        let spans_output =
+            |area: Rectangle<f64, Logical>| area.loc.x == 0. && area.size.w == self.view_size.w;
+        let flush = matches!(width, ColumnWidth::Proportion(1.))
+            && self.tiles.len() == 1
+            && !is_tabbed
+            && self.options.layout.gaps == 0.
+            && spans_output(self.parent_area)
+            && spans_output(self.working_area);
         let width = self.resolve_column_width(width);
-        let width = f64::max(f64::min(width, max_width), min_width);
+        let mut width = f64::max(f64::min(width, max_width), min_width);
+        if flush
+            && width == self.view_size.w
+            && self.tiles[0].window_width_for_tile_width(width) == width
+        {
+            let output_px = (width * self.scale).round();
+            let rounded = width.round();
+            let rounded_px = (rounded * self.scale).round();
+            // Keep the old coverage when flooring exposes an edge that used to be clipped.
+            if (width.floor() * self.scale).round() < output_px
+                && rounded_px >= output_px
+                && rounded <= max_width
+            {
+                width = rounded;
+            }
+        }
         let max_tile_height = working_size.h - self.options.layout.gaps * 2. - extra_size.h;
 
         // If there are multiple windows in a column, clamp the non-auto window's height according
