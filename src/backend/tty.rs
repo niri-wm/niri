@@ -1,13 +1,16 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::hash::Hash;
 use std::iter::zip;
 use std::num::NonZeroU64;
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{io, mem};
 
 use anyhow::{anyhow, bail, ensure, Context};
@@ -79,6 +82,328 @@ const SUPPORTED_COLOR_FORMATS_10BIT: [Fourcc; 3] =
 // Smithay should fall back to Xrgb/Xbgr automatically if needed.
 const SUPPORTED_COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SystemPmState {
+    Running,
+    #[cfg_attr(not(feature = "dbus"), allow(dead_code))]
+    Quiescing,
+    #[cfg_attr(not(feature = "dbus"), allow(dead_code))]
+    Suspended,
+}
+
+#[derive(Clone)]
+struct GpuGate {
+    open_allowed: Arc<AtomicBool>,
+    pm_generation: Arc<AtomicU64>,
+    active_access_guards: Arc<AtomicUsize>,
+}
+
+struct GpuAccessGuard(Arc<AtomicUsize>);
+
+impl Drop for GpuAccessGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl GpuGate {
+    fn new() -> Self {
+        Self {
+            open_allowed: Arc::new(AtomicBool::new(true)),
+            pm_generation: Arc::new(AtomicU64::new(0)),
+            active_access_guards: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn acquire_guard(&self, expected_generation: u64) -> Option<GpuAccessGuard> {
+        self.active_access_guards.fetch_add(1, Ordering::SeqCst);
+        if !self.open_allowed.load(Ordering::SeqCst)
+            || self.pm_generation.load(Ordering::SeqCst) != expected_generation
+        {
+            self.active_access_guards.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(GpuAccessGuard(self.active_access_guards.clone()))
+    }
+}
+
+#[derive(Debug)]
+enum WakeupState {
+    Pending,
+    Woken {
+        // Keep the GPU awake until the event loop finishes configuring it.
+        file: std::fs::File,
+        generation: u64,
+    },
+    WokenNoFd {
+        generation: u64,
+    },
+    Failed,
+    Cancelled,
+}
+
+impl WakeupState {
+    fn take_result(
+        &mut self,
+        expected_generation: u64,
+    ) -> Option<Result<Option<std::fs::File>, ()>> {
+        match self {
+            Self::Woken { generation, .. } | Self::WokenNoFd { generation }
+                if *generation == expected_generation => {}
+            Self::Failed | Self::Cancelled => return Some(Err(())),
+            _ => return None,
+        }
+        match mem::replace(self, Self::Cancelled) {
+            Self::Woken { file, .. } => Some(Ok(Some(file))),
+            Self::WokenNoFd { .. } => Some(Ok(None)),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InitFailure {
+    Wakeup,
+    Setup,
+}
+
+struct PendingDeviceInit {
+    attempts: usize,
+    state: PowerState,
+    timer_token: Option<RegistrationToken>,
+    wakeup_state: Arc<Mutex<WakeupState>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WakeHotplug {
+    Listen,
+    Pending,
+    Deferred,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PowerState {
+    Active,
+    Suspended,
+    WakingUp {
+        generation: u64,
+        hotplug: WakeHotplug,
+    },
+    Failed {
+        retry_at: Instant,
+        allow_deferred_hotplug: bool,
+    },
+}
+
+impl PendingDeviceInit {
+    fn new(generation: u64, hotplug: WakeHotplug) -> Self {
+        Self {
+            attempts: 0,
+            state: PowerState::WakingUp {
+                generation,
+                hotplug,
+            },
+            timer_token: None,
+            wakeup_state: Arc::new(Mutex::new(WakeupState::Pending)),
+        }
+    }
+
+    fn cancel_worker(&self) {
+        *self.wakeup_state.lock().unwrap_or_else(|e| e.into_inner()) = WakeupState::Cancelled;
+    }
+
+    fn cancel<D>(&mut self, event_loop: &LoopHandle<'_, D>) {
+        self.cancel_worker();
+        if let Some(token) = self.timer_token.take() {
+            event_loop.remove(token);
+        }
+    }
+
+    fn fail<'l, D>(
+        &mut self,
+        event_loop: &LoopHandle<'l, D>,
+        failed_at: Instant,
+        failure: InitFailure,
+        check: impl FnMut(Instant, &mut D) + 'l,
+    ) -> Result<(), smithay::reexports::calloop::InsertError<Timer>> {
+        self.cancel_worker();
+        if failure == InitFailure::Setup {
+            // The render node opened, but initializing the KMS device can still fail.
+            self.state.defer_retry_on_failure();
+        }
+        self.state
+            .schedule_after_failure(event_loop, &mut self.timer_token, failed_at, check)
+    }
+}
+
+impl PowerState {
+    fn schedule_after_failure<'l, D>(
+        &mut self,
+        event_loop: &LoopHandle<'l, D>,
+        token: &mut Option<RegistrationToken>,
+        failed_at: Instant,
+        check: impl FnMut(Instant, &mut D) + 'l,
+    ) -> Result<(), smithay::reexports::calloop::InsertError<Timer>> {
+        if let Some(at) = self.wakeup_failed(failed_at) {
+            schedule_wakeup_timer(event_loop, token, Timer::from_deadline(at), check)?;
+        }
+        Ok(())
+    }
+
+    fn wakeup_failed(&mut self, now: Instant) -> Option<Instant> {
+        let retry_at = now + FAILED_WAKEUP_COOLDOWN;
+        let pending_hotplug = matches!(
+            self,
+            Self::WakingUp {
+                hotplug: WakeHotplug::Pending,
+                ..
+            }
+        );
+        let allow_deferred_hotplug = matches!(
+            self,
+            Self::WakingUp {
+                hotplug: WakeHotplug::Listen | WakeHotplug::Pending,
+                ..
+            }
+        );
+        *self = Self::Failed {
+            retry_at,
+            allow_deferred_hotplug,
+        };
+        pending_hotplug.then_some(retry_at)
+    }
+
+    fn defer_retry_on_failure(&mut self) {
+        if let Self::WakingUp { hotplug, .. } = self {
+            if *hotplug == WakeHotplug::Listen {
+                *hotplug = WakeHotplug::Pending;
+            }
+        }
+    }
+
+    fn hotplug_wakeup_at(&mut self, now: Instant) -> Option<Instant> {
+        match self {
+            Self::Suspended => Some(now),
+            Self::WakingUp { .. } => {
+                self.defer_retry_on_failure();
+                None
+            }
+            Self::Failed {
+                retry_at,
+                allow_deferred_hotplug,
+            } if now >= *retry_at || *allow_deferred_hotplug => Some(*retry_at),
+            _ => None,
+        }
+    }
+
+    fn deferred_hotplug_due(self, now: Instant) -> bool {
+        matches!(
+            self,
+            Self::Failed { retry_at, allow_deferred_hotplug: true } if now >= retry_at
+        )
+    }
+
+    fn should_wake_for_output(self, now: Instant, retry_failed: bool) -> bool {
+        self == Self::Suspended
+            || (retry_failed && matches!(self, Self::Failed { retry_at, .. } if now >= retry_at))
+    }
+}
+
+struct GpuPowerState {
+    state: PowerState,
+    wakeup_generation: u64,
+    resume_attempts: usize,
+    wakeup_state: Arc<Mutex<WakeupState>>,
+    suspend_timer: Option<RegistrationToken>,
+    wakeup_timer: Option<RegistrationToken>,
+    disable_suspend_due_to_nvidia_vram: bool,
+}
+
+impl GpuPowerState {
+    fn new(disable_suspend_due_to_nvidia_vram: bool) -> Self {
+        Self {
+            state: PowerState::Active,
+            wakeup_generation: 0,
+            resume_attempts: 0,
+            wakeup_state: Arc::new(Mutex::new(WakeupState::Pending)),
+            suspend_timer: None,
+            wakeup_timer: None,
+            disable_suspend_due_to_nvidia_vram,
+        }
+    }
+
+    fn cancel_wakeup_worker(&mut self) {
+        self.resume_attempts = 0;
+        *self.wakeup_state.lock().unwrap_or_else(|e| e.into_inner()) = WakeupState::Cancelled;
+    }
+
+    fn fail_wakeup<'l, D>(
+        &mut self,
+        event_loop: &LoopHandle<'l, D>,
+        failed_at: Instant,
+        check: impl FnMut(Instant, &mut D) + 'l,
+    ) -> Result<(), smithay::reexports::calloop::InsertError<Timer>> {
+        self.cancel_wakeup_worker();
+        self.state
+            .schedule_after_failure(event_loop, &mut self.wakeup_timer, failed_at, check)
+    }
+
+    fn schedule_wakeup_check<'l, D>(
+        &mut self,
+        event_loop: &LoopHandle<'l, D>,
+        timer: Timer,
+        check: impl FnMut(Instant, &mut D) + 'l,
+    ) -> Result<(), smithay::reexports::calloop::InsertError<Timer>> {
+        schedule_wakeup_timer(event_loop, &mut self.wakeup_timer, timer, check)
+    }
+}
+
+fn schedule_wakeup_timer<'l, D>(
+    event_loop: &LoopHandle<'l, D>,
+    token: &mut Option<RegistrationToken>,
+    timer: Timer,
+    mut check: impl FnMut(Instant, &mut D) + 'l,
+) -> Result<(), smithay::reexports::calloop::InsertError<Timer>> {
+    let new_token = event_loop.insert_source(timer, move |when, _, data| {
+        check(when, data);
+        TimeoutAction::Drop
+    })?;
+    if let Some(old_token) = token.replace(new_token) {
+        event_loop.remove(old_token);
+    }
+    Ok(())
+}
+
+fn schedule_connector_scan_retry<'l, D>(
+    event_loop: &LoopHandle<'l, D>,
+    timer: Timer,
+    original: RegistrationToken,
+    current: impl Fn(&mut D) -> Option<RegistrationToken> + 'l,
+    mut retry: impl FnMut(&mut D) + 'l,
+) -> Result<RegistrationToken, smithay::reexports::calloop::Error> {
+    Ok(event_loop.insert_source(timer, move |_, _, data| {
+        if current(data) == Some(original) {
+            retry(data);
+        }
+        TimeoutAction::Drop
+    })?)
+}
+
+fn prune_pending_device_inits<D, K: Eq + Hash>(
+    pending_inits: &mut HashMap<K, PendingDeviceInit>,
+    event_loop: &LoopHandle<'_, D>,
+    ignored_nodes: &HashSet<K>,
+    is_present: impl Fn(&K) -> bool,
+) {
+    pending_inits.retain(|node, pending| {
+        if !ignored_nodes.contains(node) && is_present(node) {
+            return true;
+        }
+        pending.cancel(event_loop);
+        false
+    });
+}
+
 pub struct Tty {
     config: Rc<RefCell<Config>>,
     session: LibSeatSession,
@@ -94,11 +419,21 @@ pub struct Tty {
     ignored_nodes: HashSet<DrmNode>,
     // Devices indexed by DRM node (not necessarily the render node).
     devices: HashMap<DrmNode, OutputDevice>,
+    // Smithay indexes lease callbacks by node, even after its global is disabled.
+    retired_lease_states: HashMap<DrmNode, DrmLeaseState>,
+    pending_device_inits: HashMap<DrmNode, PendingDeviceInit>,
+    next_pending_init_generation: u64,
+    gpu_power: HashMap<DrmNode, GpuPowerState>,
+    disable_idle_drm_device_suspend: bool,
+    system_pm: SystemPmState,
+    gpu_gate: GpuGate,
+    #[cfg_attr(not(feature = "dbus"), allow(dead_code))]
+    quiesce_timer: Option<RegistrationToken>,
+    #[cfg_attr(not(feature = "dbus"), allow(dead_code))]
+    inhibitor_fd: Option<OwnedFd>,
     // The dma-buf global corresponds to the output device (the primary GPU). It is only `Some()`
     // if we have a device corresponding to the primary GPU.
     dmabuf_global: Option<DmabufGlobal>,
-    // The output config had changed, but the session is paused, so we need to update it on resume.
-    update_output_config_on_resume: bool,
     // Whether the debug tinting is enabled.
     debug_tint: bool,
     ipc_outputs: Arc<Mutex<IpcOutputMap>>,
@@ -129,9 +464,16 @@ type GbmDrmCompositor = DrmCompositor<
     DeviceFd,
 >;
 
+struct ConnectorScanRetry {
+    timer: RegistrationToken,
+    cleanup: bool,
+}
+
 pub struct OutputDevice {
     token: RegistrationToken,
-    // Can be None for display-only devices such as DisplayLink.
+    connector_scan_retry: Option<ConnectorScanRetry>,
+    // The renderer can be unloaded while the KMS device stays registered.
+    power_key: DrmNode,
     render_node: Option<DrmNode>,
     drm_scanner: DrmScanner,
     surfaces: HashMap<crtc::Handle, Surface>,
@@ -140,10 +482,9 @@ pub struct OutputDevice {
     // See https://github.com/Smithay/smithay/issues/1102.
     drm: DrmDevice,
     gbm: GbmDevice<DeviceFd>,
-    // For display-only devices this will be the allocator from the primary device.
-    allocator: GbmAllocator<DeviceFd>,
 
-    pub drm_lease_state: Option<DrmLeaseState>,
+    drm_lease_state: Option<DrmLeaseState>,
+    lease_suspended: bool,
     non_desktop_connectors: HashSet<(connector::Handle, crtc::Handle)>,
     active_leases: Vec<DrmLease>,
 }
@@ -160,6 +501,10 @@ impl OutputDevice {
         &self,
         request: DrmLeaseRequest,
     ) -> Result<DrmLeaseBuilder, LeaseRejected> {
+        if !self.drm.is_active() || self.lease_suspended {
+            return Err(LeaseRejected::default());
+        }
+
         let mut builder = DrmLeaseBuilder::new(&self.drm);
         for connector in request.connectors {
             let (_, crtc) = self
@@ -342,20 +687,27 @@ impl OutputDevice {
             req.add_property(plane, fb_id, property::Value::Framebuffer(None));
         }
 
-        // Disable the CRTCs.
+        // Release blobs that can keep an idle GPU awake.
         for crtc in cleanup {
-            let Some((mode_id, _, _)) = find_drm_property(&self.drm, crtc, "MODE_ID") else {
-                debug!("couldn't find CRTC MODE_ID property");
-                continue;
-            };
+            if let Some((mode_id, _, _)) = find_drm_property(&self.drm, crtc, "MODE_ID") {
+                req.add_property(crtc, mode_id, property::Value::Unknown(0));
+            }
 
-            let Some((active, _, _)) = find_drm_property(&self.drm, crtc, "ACTIVE") else {
-                debug!("couldn't find CRTC ACTIVE property");
-                continue;
-            };
+            if let Some((active, _, _)) = find_drm_property(&self.drm, crtc, "ACTIVE") {
+                req.add_property(crtc, active, property::Value::Boolean(false));
+            }
 
-            req.add_property(crtc, mode_id, property::Value::Unknown(0));
-            req.add_property(crtc, active, property::Value::Boolean(false));
+            if let Some((gamma_lut, _, _)) = find_drm_property(&self.drm, crtc, "GAMMA_LUT") {
+                req.add_property(crtc, gamma_lut, property::Value::Unknown(0));
+            }
+
+            if let Some((degamma_lut, _, _)) = find_drm_property(&self.drm, crtc, "DEGAMMA_LUT") {
+                req.add_property(crtc, degamma_lut, property::Value::Unknown(0));
+            }
+
+            if let Some((ctm, _, _)) = find_drm_property(&self.drm, crtc, "CTM") {
+                req.add_property(crtc, ctm, property::Value::Unknown(0));
+            }
         }
 
         self.drm
@@ -432,7 +784,663 @@ struct ConnectorProperties<'a> {
     requests: AtomicModeReq,
 }
 
+// PRIME render offload clients (DRI3/Vulkan) open the render node directly and wake
+// the GPU on their own, so no need to keep it awake here.
+fn can_suspend_gpu(tty: &Tty, node: DrmNode) -> bool {
+    let Some(device) = tty.devices.get(&node) else {
+        return false;
+    };
+    let key = tty.gpu_power_key(node);
+    let Some(power) = tty.gpu_power.get(&key) else {
+        return false;
+    };
+
+    if tty.config.borrow().debug.disable_idle_drm_device_suspend
+        || power.disable_suspend_due_to_nvidia_vram
+        || !device.surfaces.is_empty()
+        || !device.active_leases.is_empty()
+        || !device.non_desktop_connectors.is_empty()
+        || device.connector_scan_retry.is_some()
+        || key == tty.primary_render_node
+        || device.render_node == Some(tty.primary_render_node)
+    {
+        return false;
+    }
+
+    !tty.devices.iter().any(|(other_node, other)| {
+        *other_node != node
+            && other.power_key == key
+            && (!other.surfaces.is_empty()
+                || !other.active_leases.is_empty()
+                || !other.non_desktop_connectors.is_empty()
+                || other.connector_scan_retry.is_some())
+    })
+}
+
+// Be conservative when NVIDIA video memory preservation is off or unreadable.
+fn check_nvidia_preserve_memory(node: DrmNode) -> Option<bool> {
+    let path = node.dev_path()?;
+    let dev_name = path.file_name()?.to_str()?;
+    let sys_path = format!("/sys/class/drm/{dev_name}/device/driver");
+    let driver_path = std::fs::read_link(sys_path).ok()?;
+    if driver_path.file_name()? != "nvidia" {
+        return None;
+    }
+
+    for param_path in [
+        "/sys/module/nvidia/parameters/NVreg_PreserveVideoMemoryAllocations",
+        "/sys/module/nvidia/parameters/PreserveVideoMemoryAllocations",
+    ] {
+        if let Ok(content) = std::fs::read_to_string(param_path) {
+            return Some(matches!(content.trim(), "Y" | "1"));
+        }
+    }
+
+    if let Ok(content) = std::fs::read_to_string("/proc/driver/nvidia/params") {
+        let val = content
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(key, _)| key.trim() == "PreserveVideoMemoryAllocations")
+            .map(|(_, value)| value.trim() == "1")
+            .unwrap_or(false);
+        return Some(val);
+    }
+
+    Some(false)
+}
+
+fn return_device_fd(session: &mut LibSeatSession, device_fd: DrmDeviceFd, raw_device_fd: DeviceFd) {
+    drop(device_fd);
+    match TryInto::<OwnedFd>::try_into(raw_device_fd) {
+        Ok(fd) => {
+            if let Err(err) = session.close(fd) {
+                warn!("error closing DRM device fd: {err:?}");
+            }
+        }
+        Err(_) => warn!("could not close DRM device fd: unexpected Arc references"),
+    }
+}
+
+fn spawn_gpu_wakeup_thread(
+    render_path: std::path::PathBuf,
+    expected_dev_id: u64,
+    generation: u64,
+    pm_generation: u64,
+    gpu_gate: GpuGate,
+    wakeup_state: Arc<Mutex<WakeupState>>,
+) {
+    let thread_wakeup_state = wakeup_state.clone();
+    if let Err(err) = std::thread::Builder::new()
+        .name("niri-gpu-wakeup".to_string())
+        .spawn(move || {
+            let wakeup_state = thread_wakeup_state;
+            for _ in 0..WAKEUP_ATTEMPTS {
+                {
+                    let lock = wakeup_state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let WakeupState::Cancelled = *lock {
+                        return;
+                    }
+                }
+
+                let Some(guard) = gpu_gate.acquire_guard(pm_generation) else {
+                    debug!("GPU open cancelled for {render_path:?}");
+                    let mut lock = wakeup_state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let WakeupState::Pending = *lock {
+                        *lock = WakeupState::Cancelled;
+                    }
+                    return;
+                };
+                let file_opt = std::fs::OpenOptions::new().read(true).open(&render_path);
+
+                if let Ok(file) = file_opt {
+                    match file.metadata() {
+                        Ok(meta) => {
+                            if meta.rdev() == expected_dev_id {
+                                let mut lock = wakeup_state.lock().unwrap_or_else(|e| e.into_inner());
+                                if let WakeupState::Pending = *lock {
+                                    *lock = WakeupState::Woken { file, generation };
+                                }
+                                return;
+                            } else {
+                                let mut lock = wakeup_state.lock().unwrap_or_else(|e| e.into_inner());
+                                if let WakeupState::Pending = *lock {
+                                    *lock = WakeupState::Failed;
+                                }
+                                return;
+                            }
+                        }
+                        Err(err) => {
+                            warn!("failed to read metadata for {render_path:?}: {err:?}");
+                        }
+                    }
+                } else if let Err(ref err) = file_opt {
+                    if err.kind() == std::io::ErrorKind::PermissionDenied {
+                        debug!(
+                            "permission denied opening {render_path:?}, proceeding without render fd (rootless seat)"
+                        );
+                        let mut lock = wakeup_state.lock().unwrap_or_else(|e| e.into_inner());
+                        if let WakeupState::Pending = *lock {
+                            *lock = WakeupState::WokenNoFd { generation };
+                        }
+                        return;
+                    }
+                }
+
+                drop(guard);
+                std::thread::sleep(wakeup_retry_delay());
+            }
+
+            let mut lock = wakeup_state.lock().unwrap_or_else(|e| e.into_inner());
+            if let WakeupState::Pending = *lock {
+                warn!(
+                    "failed to open GPU render node at {render_path:?} for wakeup after \
+                     {WAKEUP_ATTEMPTS} attempts"
+                );
+                *lock = WakeupState::Failed;
+            }
+        })
+    {
+        warn!("failed to spawn GPU wakeup thread: {err:?}");
+        let mut lock = wakeup_state.lock().unwrap_or_else(|e| e.into_inner());
+        *lock = WakeupState::Failed;
+    }
+}
+
+const SUSPEND_TIMEOUT_SECS: u64 = 10;
+const WAKEUP_ATTEMPTS: usize = 40;
+const WAKEUP_DELAY_MS: u64 = 250;
+const FAILED_WAKEUP_COOLDOWN: Duration = Duration::from_secs(2);
+
+fn wakeup_retry_delay() -> std::time::Duration {
+    std::time::Duration::from_millis(WAKEUP_DELAY_MS)
+}
+
 impl Tty {
+    fn update_dmabuf_feedbacks(&mut self, niri: &mut Niri) {
+        if let Ok(primary_renderer) = self.gpu_manager.single_renderer(&self.primary_render_node) {
+            let primary_formats = primary_renderer.dmabuf_formats();
+
+            if let Some(dmabuf_global) = self.dmabuf_global.as_mut() {
+                if let Ok(default_feedback) = DmabufFeedbackBuilder::new(
+                    self.primary_render_node.dev_id(),
+                    primary_formats.clone(),
+                )
+                .build()
+                {
+                    niri.dmabuf_state
+                        .set_default_feedback(dmabuf_global, &default_feedback);
+                }
+            }
+
+            for (node, device) in self.devices.iter_mut() {
+                for surface in device.surfaces.values_mut() {
+                    match surface_dmabuf_feedback(
+                        &surface.compositor,
+                        primary_formats.clone(),
+                        self.primary_render_node,
+                        device.render_node,
+                        *node,
+                    ) {
+                        Ok(feedback) => {
+                            surface.dmabuf_feedback = Some(feedback);
+                        }
+                        Err(err) => warn!("error building dmabuf feedback: {err:?}"),
+                    }
+                }
+            }
+
+            niri.queue_redraw_all();
+        }
+    }
+
+    fn gpu_power_key(&self, node: DrmNode) -> DrmNode {
+        if let Some(device) = self.devices.get(&node) {
+            return device.power_key;
+        }
+        if node != self.primary_node {
+            return node;
+        }
+        if node.ty() == NodeType::Render {
+            node
+        } else {
+            node.node_with_type(NodeType::Render)
+                .and_then(Result::ok)
+                .unwrap_or(node)
+        }
+    }
+
+    fn find_device_for_power_key(&self, key: DrmNode) -> Option<DrmNode> {
+        self.devices
+            .iter()
+            .find_map(|(&node, device)| (device.power_key == key).then_some(node))
+    }
+
+    fn sync_gpu_manager_devices(&mut self) {
+        // Smithay keeps removed devices alive until devices() runs.
+        let _ = self.gpu_manager.devices();
+    }
+
+    fn prime_gpu_power_state(&mut self, node: DrmNode, render_node: Option<DrmNode>) {
+        let key = render_node.unwrap_or(node);
+        if self.gpu_power.contains_key(&key) {
+            return;
+        }
+
+        let disable_suspend_due_to_nvidia_vram =
+            node != self.primary_node && check_nvidia_preserve_memory(node) == Some(false);
+
+        if disable_suspend_due_to_nvidia_vram {
+            warn!(
+                "NVIDIA GPU {node:?}: PreserveVideoMemoryAllocations off or unreadable, not suspending; \
+                 boot with nvidia.NVreg_PreserveVideoMemoryAllocations=1 to fix"
+            );
+        }
+
+        self.gpu_power
+            .insert(key, GpuPowerState::new(disable_suspend_due_to_nvidia_vram));
+    }
+}
+
+fn migrate_gpu_power_state<T: 'static, K: Eq + Hash>(
+    gpu_power: &mut HashMap<K, GpuPowerState>,
+    early_key: K,
+    actual_key: K,
+    event_loop: &LoopHandle<'_, T>,
+) {
+    if early_key != actual_key {
+        if let Some(mut power) = gpu_power.remove(&early_key) {
+            if let Some(token) = power.suspend_timer.take() {
+                event_loop.remove(token);
+            }
+            if let Some(token) = power.wakeup_timer.take() {
+                event_loop.remove(token);
+            }
+            *power.wakeup_state.lock().unwrap_or_else(|e| e.into_inner()) = WakeupState::Cancelled;
+        }
+    }
+}
+
+impl Tty {
+    fn migrate_and_prepare_gpu_power_state(
+        &mut self,
+        niri: &mut Niri,
+        node: DrmNode,
+        actual_key: DrmNode,
+    ) {
+        let early_key = if node == self.primary_node {
+            node.node_with_type(NodeType::Render)
+                .and_then(Result::ok)
+                .unwrap_or(node)
+        } else {
+            node
+        };
+        migrate_gpu_power_state(&mut self.gpu_power, early_key, actual_key, &niri.event_loop);
+
+        self.prime_gpu_power_state(node, Some(actual_key));
+        self.cancel_gpu_power_timers_by_key(niri, actual_key);
+        let power = self
+            .gpu_power
+            .entry(actual_key)
+            .or_insert_with(|| GpuPowerState::new(false));
+        if node != self.primary_node {
+            if let Some(preserve) = check_nvidia_preserve_memory(node) {
+                power.disable_suspend_due_to_nvidia_vram = !preserve;
+            }
+        }
+        *power.wakeup_state.lock().unwrap_or_else(|e| e.into_inner()) = WakeupState::Cancelled;
+        power.state = PowerState::Active;
+        power.resume_attempts = 0;
+    }
+
+    fn gpu_power_state_mut(&mut self, node: DrmNode) -> &mut GpuPowerState {
+        let key = self.gpu_power_key(node);
+        if !self.gpu_power.contains_key(&key) {
+            let render_node = if node == self.primary_node {
+                if node.ty() == NodeType::Render {
+                    Some(node)
+                } else {
+                    node.node_with_type(NodeType::Render).and_then(Result::ok)
+                }
+            } else {
+                None
+            };
+            self.prime_gpu_power_state(node, render_node);
+        }
+        self.gpu_power.entry(key).or_insert_with(|| {
+            let disable_suspend =
+                node != self.primary_node && check_nvidia_preserve_memory(node) == Some(false);
+            GpuPowerState::new(disable_suspend)
+        })
+    }
+
+    fn cancel_gpu_power_timers_by_key(&mut self, niri: &mut Niri, key: DrmNode) {
+        if let Some(power) = self.gpu_power.get_mut(&key) {
+            if let Some(token) = power.suspend_timer.take() {
+                niri.event_loop.remove(token);
+            }
+
+            if let Some(token) = power.wakeup_timer.take() {
+                niri.event_loop.remove(token);
+            }
+        }
+    }
+
+    fn reset_wakeup_state_by_key(&mut self, niri: &mut Niri, key: DrmNode, failed: bool) {
+        self.cancel_gpu_power_timers_by_key(niri, key);
+
+        let Some(power) = self.gpu_power.get_mut(&key) else {
+            return;
+        };
+        if failed {
+            if let Err(err) =
+                power.fail_wakeup(&niri.event_loop, Instant::now(), Self::wakeup_check(key))
+            {
+                error!("couldn't schedule another wakeup for GPU {key:?}: {err:?}");
+            }
+        } else {
+            power.state = PowerState::Suspended;
+            power.cancel_wakeup_worker();
+        }
+    }
+
+    fn reset_wakeup_state(&mut self, niri: &mut Niri, node: DrmNode) {
+        let key = self.gpu_power_key(node);
+        self.reset_wakeup_state_by_key(niri, key, false);
+    }
+
+    fn remove_pending_device_init(&mut self, niri: &mut Niri, node: &DrmNode) {
+        if let Some(mut pending) = self.pending_device_inits.remove(node) {
+            pending.cancel(&niri.event_loop);
+        }
+    }
+
+    fn start_gpu_wakeup(
+        &mut self,
+        niri: &mut Niri,
+        node: DrmNode,
+        deferred_hotplug: bool,
+    ) -> Result<(), ()> {
+        if !self.gpu_access_allowed() {
+            return Err(());
+        }
+
+        let render_node = self
+            .devices
+            .get(&node)
+            .and_then(|device| device.render_node)
+            .or_else(|| node.node_with_type(NodeType::Render).and_then(Result::ok));
+        let render_target =
+            render_node.and_then(|rn| rn.dev_path().map(|path| (path, rn.dev_id())));
+
+        let key = self.gpu_power_key(node);
+        self.cancel_gpu_power_timers_by_key(niri, key);
+
+        let wakeup_state = Arc::new(Mutex::new(WakeupState::Pending));
+        let generation = {
+            let power = self.gpu_power_state_mut(node);
+            power.wakeup_generation = power.wakeup_generation.wrapping_add(1).max(1);
+            *power.wakeup_state.lock().unwrap_or_else(|e| e.into_inner()) = WakeupState::Cancelled;
+
+            power.wakeup_state = wakeup_state.clone();
+            let gen = power.wakeup_generation;
+            power.state = PowerState::WakingUp {
+                generation: gen,
+                hotplug: if deferred_hotplug {
+                    WakeHotplug::Deferred
+                } else {
+                    WakeHotplug::Listen
+                },
+            };
+            power.resume_attempts = 1;
+
+            gen
+        };
+
+        if let Some((render_path, expected_dev_id)) = render_target {
+            debug!("waking GPU {node:?} in background thread");
+            spawn_gpu_wakeup_thread(
+                render_path,
+                expected_dev_id,
+                generation,
+                self.gpu_gate.pm_generation.load(Ordering::SeqCst),
+                self.gpu_gate.clone(),
+                wakeup_state,
+            );
+        } else {
+            *wakeup_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                WakeupState::WokenNoFd { generation };
+        }
+
+        if self
+            .schedule_wakeup_check(niri, key, Timer::from_duration(wakeup_retry_delay()))
+            .is_err()
+        {
+            self.reset_wakeup_state(niri, node);
+            return Err(());
+        }
+        Ok(())
+    }
+
+    fn schedule_wakeup_check(
+        &mut self,
+        niri: &mut Niri,
+        key: DrmNode,
+        timer: Timer,
+    ) -> Result<(), ()> {
+        let Some(power) = self.gpu_power.get_mut(&key) else {
+            return Err(());
+        };
+        power
+            .schedule_wakeup_check(&niri.event_loop, timer, Self::wakeup_check(key))
+            .map_err(|err| error!("couldn't set wakeup check timer for GPU {key:?}: {err:?}"))
+    }
+
+    fn wakeup_check(key: DrmNode) -> impl FnMut(Instant, &mut State) {
+        move |when, state| {
+            if let Some(tty) = state.backend.tty_checked() {
+                tty.check_async_device_resume(key, when, &mut state.niri);
+            }
+        }
+    }
+
+    fn pending_init_check(node: DrmNode, path: &Path) -> impl FnMut(Instant, &mut State) + 'static {
+        let path = path.to_owned();
+        move |when, state| {
+            if let Some(tty) = state.backend.tty_checked() {
+                tty.check_async_device_init(node, &path, when, &mut state.niri);
+            }
+        }
+    }
+
+    fn schedule_pending_init(
+        &mut self,
+        niri: &mut Niri,
+        node: DrmNode,
+        path: &Path,
+        timer: Timer,
+    ) -> anyhow::Result<()> {
+        let pending = self
+            .pending_device_inits
+            .get_mut(&node)
+            .context("missing pending GPU init")?;
+        schedule_wakeup_timer(
+            &niri.event_loop,
+            &mut pending.timer_token,
+            timer,
+            Self::pending_init_check(node, path),
+        )
+        .map_err(|err| err.error.into())
+    }
+
+    fn fail_pending_init(
+        &mut self,
+        node: DrmNode,
+        path: &Path,
+        niri: &mut Niri,
+        failure: InitFailure,
+    ) {
+        if let Some(pending) = self.pending_device_inits.get_mut(&node) {
+            if let Err(err) = pending.fail(
+                &niri.event_loop,
+                Instant::now(),
+                failure,
+                Self::pending_init_check(node, path),
+            ) {
+                error!("could not schedule another init for {node:?}: {err:?}");
+            }
+        }
+    }
+
+    fn check_async_device_init(
+        &mut self,
+        node: DrmNode,
+        path: &Path,
+        when: Instant,
+        niri: &mut Niri,
+    ) {
+        if !self.gpu_access_allowed() {
+            self.remove_pending_device_init(niri, &node);
+            return;
+        }
+
+        let Some(pending) = self.pending_device_inits.get_mut(&node) else {
+            return;
+        };
+
+        pending.timer_token = None;
+        if pending.state.deferred_hotplug_due(when) {
+            self.remove_pending_device_init(niri, &node);
+            if let Err(err) = self.start_pending_init(niri, node, path, WakeHotplug::Deferred) {
+                warn!("could not retry init for {node:?}: {err:?}");
+            }
+            return;
+        }
+        let PowerState::WakingUp { generation, .. } = pending.state else {
+            return;
+        };
+
+        let status = pending
+            .wakeup_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_result(generation);
+
+        if let Some(result) = status {
+            if let Ok(_wake_fd) = result {
+                debug!("GPU {node:?} is back, adding device");
+                match self.device_added(node.dev_id(), path, niri, true) {
+                    Ok(()) => self.remove_pending_device_init(niri, &node),
+                    Err(err) => {
+                        error!("async GPU init failed: {err:?}");
+                        self.fail_pending_init(node, path, niri, InitFailure::Setup);
+                    }
+                }
+            } else {
+                error!("GPU {node:?} failed to wake up for init");
+                self.fail_pending_init(node, path, niri, InitFailure::Wakeup);
+            }
+            return;
+        }
+
+        pending.attempts += 1;
+        if pending.attempts >= WAKEUP_ATTEMPTS {
+            error!("gave up waiting for GPU {node:?} to wake up for init");
+            self.fail_pending_init(node, path, niri, InitFailure::Wakeup);
+            return;
+        }
+
+        if let Err(err) =
+            self.schedule_pending_init(niri, node, path, Timer::from_duration(wakeup_retry_delay()))
+        {
+            error!("failed to schedule async GPU init check for {node:?}: {err:?}");
+            self.fail_pending_init(node, path, niri, InitFailure::Wakeup);
+        }
+    }
+
+    fn check_async_device_resume(&mut self, key: DrmNode, when: Instant, niri: &mut Niri) {
+        if !self.gpu_access_allowed() {
+            self.reset_wakeup_state_by_key(niri, key, false);
+            return;
+        }
+
+        let Some(power) = self.gpu_power.get_mut(&key) else {
+            return;
+        };
+
+        power.wakeup_timer = None;
+
+        if power.state.deferred_hotplug_due(when) {
+            if let Some(node) = self.find_device_for_power_key(key) {
+                let _ = self.start_gpu_wakeup(niri, node, true);
+            }
+            return;
+        }
+
+        let PowerState::WakingUp {
+            generation: current_gen,
+            ..
+        } = power.state
+        else {
+            return;
+        };
+
+        let status = power
+            .wakeup_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_result(current_gen);
+
+        if let Some(result) = status {
+            if let Ok(_wake_fd) = result {
+                debug!("GPU {key:?} is back, resuming");
+                let nodes = self
+                    .devices
+                    .iter()
+                    .filter_map(|(&node, device)| (device.power_key == key).then_some(node))
+                    .collect::<Vec<_>>();
+                let mut resumed = Vec::new();
+                for node in nodes {
+                    if self.activate_device(node).is_ok() {
+                        resumed.push(node);
+                    }
+                }
+                if resumed.is_empty() {
+                    self.reset_wakeup_state_by_key(niri, key, true);
+                    return;
+                }
+
+                if let Some(power) = self.gpu_power.get_mut(&key) {
+                    power.state = PowerState::Active;
+                    power.resume_attempts = 0;
+                }
+                for node in resumed {
+                    self.scan_device_with_retry(node, niri, true);
+                }
+                self.apply_output_config(niri, false);
+            } else {
+                error!("GPU {key:?} failed to resume: wakeup failed");
+                self.reset_wakeup_state_by_key(niri, key, true);
+            }
+            return;
+        }
+
+        let attempts = power.resume_attempts;
+        if attempts >= WAKEUP_ATTEMPTS {
+            error!("gave up waking GPU {key:?}, marking it failed");
+            self.reset_wakeup_state_by_key(niri, key, true);
+            return;
+        }
+
+        power.resume_attempts += 1;
+
+        if self
+            .schedule_wakeup_check(niri, key, Timer::from_duration(wakeup_retry_delay()))
+            .is_err()
+        {
+            self.reset_wakeup_state_by_key(niri, key, true);
+        }
+    }
+
     pub fn new(
         config: Rc<RefCell<Config>>,
         event_loop: LoopHandle<'static, State>,
@@ -517,6 +1525,8 @@ impl Tty {
         }
         info!("using as the render node: {node_path}");
 
+        let disable_idle_drm_device_suspend = config.borrow().debug.disable_idle_drm_device_suspend;
+
         Ok(Self {
             config,
             session,
@@ -527,11 +1537,134 @@ impl Tty {
             primary_render_node,
             ignored_nodes: HashSet::new(),
             devices: HashMap::new(),
+            retired_lease_states: HashMap::new(),
+            pending_device_inits: HashMap::new(),
+            next_pending_init_generation: 0,
+            gpu_power: HashMap::new(),
+            disable_idle_drm_device_suspend,
+            system_pm: SystemPmState::Running,
+            gpu_gate: GpuGate::new(),
+            quiesce_timer: None,
+            inhibitor_fd: None,
             dmabuf_global: None,
-            update_output_config_on_resume: false,
             debug_tint: false,
             ipc_outputs: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    fn cancel_gpu_work(&mut self, niri: &mut Niri) {
+        for power in self.gpu_power.values_mut() {
+            if let Some(token) = power.suspend_timer.take() {
+                niri.event_loop.remove(token);
+            }
+            if let Some(token) = power.wakeup_timer.take() {
+                niri.event_loop.remove(token);
+            }
+            if let PowerState::WakingUp { .. } = power.state {
+                power.state = PowerState::Suspended;
+            }
+            *power.wakeup_state.lock().unwrap_or_else(|e| e.into_inner()) = WakeupState::Cancelled;
+        }
+
+        for device in self.devices.values_mut() {
+            if let Some(retry) = device.connector_scan_retry.take() {
+                niri.event_loop.remove(retry.timer);
+            }
+        }
+
+        for mut pending in self.pending_device_inits.drain().map(|(_, v)| v) {
+            pending.cancel(&niri.event_loop);
+        }
+    }
+
+    fn gpu_access_allowed(&self) -> bool {
+        self.system_pm == SystemPmState::Running && self.session.is_active()
+    }
+
+    #[cfg(feature = "dbus")]
+    pub(super) fn on_prepare_for_sleep(&mut self, niri: &mut Niri, start: bool) {
+        if start {
+            info!("preparing GPUs for sleep");
+            self.system_pm = SystemPmState::Quiescing;
+            self.gpu_gate.pm_generation.fetch_add(1, Ordering::SeqCst);
+            self.gpu_gate.open_allowed.store(false, Ordering::SeqCst);
+
+            self.cancel_gpu_work(niri);
+
+            if let Some(token) = self.quiesce_timer.take() {
+                niri.event_loop.remove(token);
+            }
+
+            if self.gpu_gate.active_access_guards.load(Ordering::SeqCst) == 0 {
+                self.inhibitor_fd = None;
+                self.system_pm = SystemPmState::Suspended;
+            } else {
+                let active_guards = self.gpu_gate.active_access_guards.clone();
+                let start = std::time::Instant::now();
+                let timeout = Duration::from_secs(4);
+
+                match niri.event_loop.insert_source(
+                    Timer::from_duration(Duration::from_millis(20)),
+                    move |_, _, state| {
+                        let Some(tty) = state.backend.tty_checked() else {
+                            return TimeoutAction::Drop;
+                        };
+                        if tty.system_pm != SystemPmState::Quiescing {
+                            tty.quiesce_timer = None;
+                            return TimeoutAction::Drop;
+                        }
+                        if active_guards.load(Ordering::SeqCst) == 0 {
+                            debug!("secondary GPU access drained before sleep");
+                            tty.inhibitor_fd = None;
+                            tty.system_pm = SystemPmState::Suspended;
+                            tty.quiesce_timer = None;
+                            TimeoutAction::Drop
+                        } else if start.elapsed() >= timeout {
+                            warn!("secondary GPU background access drain timed out during quiesce");
+                            tty.inhibitor_fd = None;
+                            tty.system_pm = SystemPmState::Suspended;
+                            tty.quiesce_timer = None;
+                            TimeoutAction::Drop
+                        } else {
+                            TimeoutAction::ToDuration(Duration::from_millis(20))
+                        }
+                    },
+                ) {
+                    Ok(token) => {
+                        self.quiesce_timer = Some(token);
+                    }
+                    Err(err) => {
+                        warn!("failed to schedule GPU quiesce timer: {err:?}");
+                        self.inhibitor_fd = None;
+                        self.system_pm = SystemPmState::Suspended;
+                    }
+                }
+            }
+        } else {
+            info!("resuming GPUs after sleep");
+            self.system_pm = SystemPmState::Running;
+            self.gpu_gate.pm_generation.fetch_add(1, Ordering::SeqCst);
+
+            if let Some(token) = self.quiesce_timer.take() {
+                niri.event_loop.remove(token);
+            }
+            self.inhibitor_fd = None;
+
+            self.gpu_gate
+                .open_allowed
+                .store(self.session.is_active(), Ordering::SeqCst);
+
+            if self.session.is_active() {
+                self.refresh_devices(niri);
+            }
+        }
+    }
+
+    #[cfg(feature = "dbus")]
+    pub(crate) fn set_sleep_inhibitor(&mut self, fd: Option<std::os::fd::OwnedFd>) {
+        if self.system_pm == SystemPmState::Running {
+            self.inhibitor_fd = fd;
+        }
     }
 
     pub fn init(&mut self, niri: &mut Niri) {
@@ -555,7 +1688,8 @@ impl Tty {
             .device_list()
             .find(|&(device_id, _)| device_id == self.primary_node.dev_id())
         {
-            if let Err(err) = self.device_added(primary_device_id, primary_device_path, niri) {
+            if let Err(err) = self.device_added(primary_device_id, primary_device_path, niri, false)
+            {
                 warn!(
                     "error adding primary node device, display-only devices may not work: {err:?}"
                 );
@@ -569,7 +1703,7 @@ impl Tty {
                 continue;
             }
 
-            if let Err(err) = self.device_added(device_id, path, niri) {
+            if let Err(err) = self.device_added(device_id, path, niri, false) {
                 warn!("error adding device: {err:?}");
             }
         }
@@ -580,8 +1714,8 @@ impl Tty {
 
         match event {
             UdevEvent::Added { device_id, path } => {
-                if !self.session.is_active() {
-                    debug!("skipping UdevEvent::Added as session is inactive");
+                if !self.gpu_access_allowed() {
+                    debug!("skipping UdevEvent::Added while GPU access is paused");
                     return;
                 }
 
@@ -589,21 +1723,21 @@ impl Tty {
                 // new underlying device IDs.
                 self.ignored_nodes = self.compute_ignored_nodes();
 
-                if let Err(err) = self.device_added(device_id, &path, niri) {
+                if let Err(err) = self.device_added(device_id, &path, niri, false) {
                     warn!("error adding device: {err:?}");
                 }
             }
             UdevEvent::Changed { device_id } => {
-                if !self.session.is_active() {
-                    debug!("skipping UdevEvent::Changed as session is inactive");
+                if !self.gpu_access_allowed() {
+                    debug!("skipping UdevEvent::Changed while GPU access is paused");
                     return;
                 }
 
-                self.device_changed(device_id, niri, false)
+                self.device_changed(device_id, niri)
             }
             UdevEvent::Removed { device_id } => {
-                if !self.session.is_active() {
-                    debug!("skipping UdevEvent::Removed as session is inactive");
+                if !self.gpu_access_allowed() {
+                    debug!("skipping UdevEvent::Removed while GPU access is paused");
                     return;
                 }
 
@@ -627,6 +1761,8 @@ impl Tty {
                 niri.event_loop
                     .insert_idle(|state| state.release_held_inputs(InputTime::now()));
 
+                self.gpu_gate.open_allowed.store(false, Ordering::SeqCst);
+                self.cancel_gpu_work(niri);
                 self.libinput.suspend();
 
                 for device in self.devices.values_mut() {
@@ -634,133 +1770,193 @@ impl Tty {
 
                     if let Some(lease_state) = &mut device.drm_lease_state {
                         lease_state.suspend();
+                        device.lease_suspended = true;
                     }
                 }
             }
             SessionEvent::ActivateSession => {
                 debug!("resuming session");
 
+                if self.system_pm == SystemPmState::Running {
+                    self.gpu_gate.open_allowed.store(true, Ordering::SeqCst);
+                }
+
                 if self.libinput.resume().is_err() {
                     warn!("error resuming libinput");
                 }
 
-                // While the session was suspended, GPUs could have been added, so
-                // /dev/dri/by-path/... symlinks need to be re-resolved.
-                self.ignored_nodes = self.compute_ignored_nodes();
-
-                let mut device_list = self
-                    .udev_dispatcher
-                    .as_source_ref()
-                    .device_list()
-                    .map(|(device_id, path)| (device_id, path.to_owned()))
-                    .collect::<HashMap<_, _>>();
-
-                let removed_devices = self
-                    .devices
-                    .keys()
-                    .filter(|node| {
-                        !device_list.contains_key(&node.dev_id())
-                            || self.ignored_nodes.contains(node)
-                    })
-                    .copied()
-                    .collect::<Vec<_>>();
-
-                let remained_devices = self
-                    .devices
-                    .keys()
-                    .filter(|node| {
-                        device_list.contains_key(&node.dev_id())
-                            && !self.ignored_nodes.contains(node)
-                    })
-                    .copied()
-                    .collect::<Vec<_>>();
-
-                // Remove removed devices.
-                for node in removed_devices {
-                    device_list.remove(&node.dev_id());
-                    self.device_removed(node.dev_id(), niri);
+                if self.system_pm == SystemPmState::Running {
+                    self.refresh_devices(niri);
                 }
-
-                // Update remained devices.
-                for node in remained_devices {
-                    device_list.remove(&node.dev_id());
-
-                    // It hasn't been removed, update its state as usual.
-                    let device = self.devices.get_mut(&node).unwrap();
-
-                    // Someone on an old device hit what seems to be a driver bug without this:
-                    // https://github.com/niri-wm/niri/issues/3048
-                    let force_disable = self
-                        .config
-                        .borrow()
-                        .debug
-                        .force_disable_connectors_on_resume;
-
-                    if let Err(err) = device.drm.activate(force_disable) {
-                        warn!("error activating DRM device: {err:?}");
-                    }
-                    if let Some(lease_state) = &mut device.drm_lease_state {
-                        lease_state.resume::<State>();
-                    }
-
-                    // Refresh the connectors.
-                    self.device_changed(node.dev_id(), niri, true);
-
-                    // Apply pending gamma changes and restore our existing gamma.
-                    let device = self.devices.get_mut(&node).unwrap();
-                    for surface in device.surfaces.values_mut() {
-                        if let Ok(mut props) =
-                            ConnectorProperties::try_new(&device.drm, surface.connector)
-                        {
-                            let max_bpc = self
-                                .config
-                                .borrow()
-                                .outputs
-                                .find(&surface.name)
-                                .and_then(|o| o.max_bpc);
-                            set_connector_properties(&mut props, max_bpc, true);
-                        } else {
-                            warn!("failed to get connector properties");
-                        }
-
-                        if let Some(gamma_props) = &mut surface.gamma_props {
-                            if let Some(ramp) = surface.pending_gamma_change.take() {
-                                if let Err(err) = gamma_props.set_gamma(&device.drm, ramp) {
-                                    warn!("error applying pending gamma change: {err:?}");
-                                }
-                            } else if let Err(err) = gamma_props.restore_gamma(&device.drm) {
-                                warn!("error restoring gamma: {err:?}");
-                            }
-                        }
-                    }
-                }
-
-                // Add new devices.
-                //
-                // Add the primary node first as later nodes might depend on the primary render
-                // node being available.
-                let primary_device_id = self.primary_node.dev_id();
-                let primary_device_path = device_list.remove(&primary_device_id);
-                let primary = primary_device_path.map(|path| (primary_device_id, path));
-
-                for (device_id, path) in primary.into_iter().chain(device_list) {
-                    if let Err(err) = self.device_added(device_id, &path, niri) {
-                        warn!("error adding device: {err:?}");
-                    }
-                }
-
-                if self.update_output_config_on_resume {
-                    self.on_output_config_changed(niri);
-                }
-
-                self.refresh_ipc_outputs(niri);
-
-                niri.notify_activity();
-                niri.monitors_active = true;
-                self.set_monitors_active(true);
-                niri.queue_redraw_all();
             }
         }
+    }
+
+    fn refresh_devices(&mut self, niri: &mut Niri) {
+        // While the session was suspended, GPUs could have been added, so
+        // /dev/dri/by-path/... symlinks need to be re-resolved.
+        self.ignored_nodes = self.compute_ignored_nodes();
+
+        let mut device_list = self
+            .udev_dispatcher
+            .as_source_ref()
+            .device_list()
+            .map(|(device_id, path)| (device_id, path.to_owned()))
+            .collect::<HashMap<_, _>>();
+
+        let removed_devices = self
+            .devices
+            .keys()
+            .filter(|node| {
+                !device_list.contains_key(&node.dev_id()) || self.ignored_nodes.contains(node)
+            })
+            .copied()
+            .collect::<Vec<_>>();
+
+        let remaining_devices = self
+            .devices
+            .keys()
+            .filter(|node| {
+                device_list.contains_key(&node.dev_id()) && !self.ignored_nodes.contains(node)
+            })
+            .copied()
+            .collect::<Vec<_>>();
+
+        for node in removed_devices {
+            device_list.remove(&node.dev_id());
+            self.device_removed(node.dev_id(), niri);
+        }
+
+        let mut waking = HashSet::new();
+        for node in remaining_devices {
+            device_list.remove(&node.dev_id());
+
+            let key = self.gpu_power_key(node);
+            let is_suspended = self
+                .gpu_power
+                .get_mut(&key)
+                .map(|power| {
+                    if matches!(power.state, PowerState::Failed { .. }) {
+                        power.state = PowerState::Suspended;
+                    }
+                    power.state == PowerState::Suspended
+                        || matches!(power.state, PowerState::WakingUp { .. })
+                })
+                .unwrap_or(false);
+
+            if is_suspended {
+                // Hotplug events while away from this VT were ignored.
+                if waking.insert(key) {
+                    self.reset_wakeup_state_by_key(niri, key, false);
+                    if self.start_gpu_wakeup(niri, node, false).is_err() {
+                        warn!("couldn't resume secondary GPU {node:?}");
+                    }
+                }
+                continue;
+            }
+
+            if self.activate_device(node).is_err() {
+                continue;
+            }
+
+            self.scan_device_with_retry(node, niri, true);
+        }
+
+        // Add new devices.
+        //
+        // Add the primary node first as later nodes might depend on the primary render
+        // node being available.
+        let primary_device_id = self.primary_node.dev_id();
+        let primary_device_path = device_list.remove(&primary_device_id);
+        let primary = primary_device_path.map(|path| (primary_device_id, path));
+
+        for (device_id, path) in primary.into_iter().chain(device_list) {
+            if let Err(err) = self.device_added(device_id, &path, niri, false) {
+                warn!("error adding device: {err:?}");
+            }
+        }
+
+        self.apply_output_config(niri, false);
+
+        niri.notify_activity();
+        niri.monitors_active = true;
+        self.set_monitors_active(true);
+        niri.queue_redraw_all();
+    }
+
+    fn restore_device_properties(&mut self, node: DrmNode) {
+        // Apply pending gamma changes and restore our existing gamma.
+        let Some(device) = self.devices.get_mut(&node) else {
+            return;
+        };
+        for surface in device.surfaces.values_mut() {
+            if let Ok(mut props) = ConnectorProperties::try_new(&device.drm, surface.connector) {
+                let max_bpc = self
+                    .config
+                    .borrow()
+                    .outputs
+                    .find(&surface.name)
+                    .and_then(|o| o.max_bpc);
+                set_connector_properties(&mut props, max_bpc, true);
+            } else {
+                warn!("failed to get connector properties");
+            }
+
+            if let Some(gamma_props) = &mut surface.gamma_props {
+                if let Some(ramp) = surface.pending_gamma_change.take() {
+                    if let Err(err) = gamma_props.set_gamma(&device.drm, ramp) {
+                        warn!("error applying pending gamma change: {err:?}");
+                    }
+                } else if let Err(err) = gamma_props.restore_gamma(&device.drm) {
+                    warn!("error restoring gamma: {err:?}");
+                }
+            }
+        }
+    }
+
+    fn start_pending_init(
+        &mut self,
+        niri: &mut Niri,
+        node: DrmNode,
+        path: &Path,
+        hotplug: WakeHotplug,
+    ) -> anyhow::Result<()> {
+        if !self.gpu_access_allowed() || self.ignored_nodes.contains(&node) {
+            return Ok(());
+        }
+
+        self.next_pending_init_generation =
+            self.next_pending_init_generation.wrapping_add(1).max(1);
+        let generation = self.next_pending_init_generation;
+        let pending = PendingDeviceInit::new(generation, hotplug);
+        let wakeup_state = pending.wakeup_state.clone();
+        self.pending_device_inits.insert(node, pending);
+
+        let render_target = node
+            .node_with_type(NodeType::Render)
+            .and_then(Result::ok)
+            .and_then(|rn| rn.dev_path().map(|path| (path, rn.dev_id())));
+        if let Some((render_path, expected_dev_id)) = render_target {
+            spawn_gpu_wakeup_thread(
+                render_path,
+                expected_dev_id,
+                generation,
+                self.gpu_gate.pm_generation.load(Ordering::SeqCst),
+                self.gpu_gate.clone(),
+                wakeup_state,
+            );
+        } else {
+            *wakeup_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                WakeupState::WokenNoFd { generation };
+        }
+
+        if let Err(err) =
+            self.schedule_pending_init(niri, node, path, Timer::from_duration(wakeup_retry_delay()))
+        {
+            self.remove_pending_device_init(niri, &node);
+            return Err(err);
+        }
+        Ok(())
     }
 
     fn device_added(
@@ -768,14 +1964,11 @@ impl Tty {
         device_id: dev_t,
         path: &Path,
         niri: &mut Niri,
+        is_retry: bool,
     ) -> anyhow::Result<()> {
         debug!("adding device: {device_id} {path:?}");
 
         let node = DrmNode::from_dev_id(device_id)?;
-
-        if node == self.primary_node {
-            debug!("this is the primary node");
-        }
 
         // Only consider primary node on udev event
         // https://gitlab.freedesktop.org/wlroots/wlroots/-/commit/768fbaad54027f8dd027e7e015e8eeb93cb38c52
@@ -789,6 +1982,37 @@ impl Tty {
             return Ok(());
         }
 
+        if self.devices.contains_key(&node) {
+            debug!("device {node:?} already exists, skipping duplicate add");
+            self.remove_pending_device_init(niri, &node);
+            return Ok(());
+        }
+
+        let early_render_node = if node == self.primary_node {
+            node.node_with_type(NodeType::Render).and_then(Result::ok)
+        } else {
+            None
+        };
+        self.prime_gpu_power_state(node, early_render_node);
+
+        if !is_retry && node != self.primary_node {
+            if let Some(pending) = self.pending_device_inits.get(&node) {
+                if !matches!(pending.state, PowerState::Failed { retry_at, .. } if Instant::now() >= retry_at)
+                {
+                    return Ok(());
+                }
+                self.remove_pending_device_init(niri, &node);
+            }
+            if self
+                .gpu_power
+                .get(&self.gpu_power_key(node))
+                .is_some_and(|power| matches!(power.state, PowerState::WakingUp { .. }))
+            {
+                return Ok(());
+            }
+            return self.start_pending_init(niri, node, path, WakeHotplug::Listen);
+        }
+
         let _span = tracy_client::span!("Tty::device_added");
 
         let open_flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
@@ -796,61 +2020,69 @@ impl Tty {
             let _span = tracy_client::span!("LibSeatSession::open");
             self.session.open(path, open_flags)
         }?;
-        let device_fd = DrmDeviceFd::new(DeviceFd::from(fd));
+        let raw_device_fd = DeviceFd::from(fd);
+        let device_fd = DrmDeviceFd::new(raw_device_fd.clone());
 
-        let (drm, drm_notifier) = {
-            let _span = tracy_client::span!("DrmDevice::new");
-            DrmDevice::new(device_fd.clone(), false)
-        }?;
-        let gbm = {
-            let _span = tracy_client::span!("GbmDevice::new");
-            GbmDevice::new(device_fd.device_fd())
-        }?;
-
-        let mut try_initialize_gpu = || {
-            let display = unsafe { EGLDisplay::new(gbm.clone())? };
-            let egl_device = EGLDevice::device_for_display(&display)?;
-
-            // Software EGL devices (e.g., llvmpipe/softpipe) are rejected for now. They have some
-            // problems (segfault on importing dmabufs from other renderers) and need to be
-            // excluded from some places like DRM leasing.
-            ensure!(
-                !egl_device.is_software(),
-                "software EGL renderers are skipped"
-            );
-
-            let render_node = egl_device
-                .try_get_render_node()
-                .ok()
-                .flatten()
-                .unwrap_or(node);
-            self.gpu_manager
-                .as_mut()
-                .add_node(render_node, gbm.clone())
-                .context("error adding render node to GPU manager")?;
-
-            Ok(render_node)
-        };
-
-        let render_node = match try_initialize_gpu() {
-            Ok(render_node) => {
-                debug!("got render node: {render_node}");
-                Some(render_node)
-            }
+        let (drm, drm_notifier) = match DrmDevice::new(device_fd.clone(), false) {
+            Ok(res) => res,
             Err(err) => {
-                debug!("failed to initialize renderer, falling back to primary gpu: {err:?}");
-                None
+                return_device_fd(&mut self.session, device_fd, raw_device_fd);
+                return Err(err.into());
             }
         };
+
+        let gbm = match GbmDevice::new(device_fd.device_fd()) {
+            Ok(res) => res,
+            Err(err) => {
+                drop(drm_notifier);
+                drop(drm);
+                return_device_fd(&mut self.session, device_fd, raw_device_fd);
+                return Err(err.into());
+            }
+        };
+
+        let discovered_render_node = node.node_with_type(NodeType::Render).and_then(Result::ok);
+        let keep_renderer = node == self.primary_node
+            || self.config.borrow().debug.disable_idle_drm_device_suspend
+            || self
+                .gpu_power
+                .get(&node)
+                .is_some_and(|power| power.disable_suspend_due_to_nvidia_vram);
+        let render_node = if keep_renderer {
+            match self.register_renderer(node, &gbm) {
+                Ok(render_node) => render_node,
+                Err(err) => {
+                    debug!("failed to initialize renderer for {node:?}: {err:?}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if node == self.primary_node && render_node.is_none() {
+            drop(drm_notifier);
+            drop(drm);
+            drop(gbm);
+            return_device_fd(&mut self.session, device_fd, raw_device_fd);
+            bail!("no renderer available for the primary DRM device");
+        }
 
         if render_node == Some(self.primary_render_node) && self.dmabuf_global.is_none() {
             let render_node = self.primary_render_node;
             debug!("initializing the primary renderer");
 
-            let mut renderer = self
-                .gpu_manager
-                .single_renderer(&render_node)
-                .context("error creating renderer")?;
+            let mut renderer = match self.gpu_manager.single_renderer(&render_node) {
+                Ok(renderer) => renderer,
+                Err(err) => {
+                    self.gpu_manager.as_mut().remove_node(&render_node);
+                    drop(drm_notifier);
+                    drop(drm);
+                    drop(gbm);
+                    self.sync_gpu_manager_devices();
+                    return_device_fd(&mut self.session, device_fd, raw_device_fd);
+                    return Err(anyhow::Error::from(err).context("error creating renderer"));
+                }
+            };
 
             if let Err(err) = renderer.bind_wl_display(&niri.display_handle) {
                 // wl_drm is on its way out so this is expected on most modern distros.
@@ -880,9 +2112,22 @@ impl Tty {
             // Create the dmabuf global.
             let primary_formats = renderer.dmabuf_formats();
             let default_feedback =
-                DmabufFeedbackBuilder::new(render_node.dev_id(), primary_formats.clone())
+                match DmabufFeedbackBuilder::new(render_node.dev_id(), primary_formats.clone())
                     .build()
-                    .context("error building default dmabuf feedback")?;
+                    .context("error building default dmabuf feedback")
+                {
+                    Ok(fb) => fb,
+                    Err(err) => {
+                        drop(renderer);
+                        self.gpu_manager.as_mut().remove_node(&render_node);
+                        drop(drm_notifier);
+                        drop(drm);
+                        drop(gbm);
+                        self.sync_gpu_manager_devices();
+                        return_device_fd(&mut self.session, device_fd, raw_device_fd);
+                        return Err(err);
+                    }
+                };
             let dmabuf_global = niri
                 .dmabuf_state
                 .create_global_with_default_feedback::<State>(
@@ -912,16 +2157,6 @@ impl Tty {
             }
         }
 
-        let allocator_gbm = if render_node.is_some() {
-            gbm.clone()
-        } else if let Some(primary_device) = self.devices.get(&self.primary_node) {
-            primary_device.gbm.clone()
-        } else {
-            bail!("no allocator available for device");
-        };
-        let gbm_flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
-        let allocator = GbmAllocator::new(allocator_gbm, gbm_flags);
-
         let token = niri
             .event_loop
             .insert_source(drm_notifier, move |event, meta, state| {
@@ -936,68 +2171,374 @@ impl Tty {
             })
             .unwrap();
 
-        let drm_lease_state = DrmLeaseState::new::<State>(&niri.display_handle, &node)
-            .map_err(|err| warn!("error initializing DRM leasing for {node}: {err:?}"))
-            .ok();
+        let drm_lease_state = if self.retired_lease_states.contains_key(&node) {
+            // Smithay routes lease destruction by node and kernel lease ID. Both can be
+            // reused, so don't publish another lease global while old objects can still exist.
+            warn!("DRM leasing for re-added device {node} requires restarting niri");
+            None
+        } else {
+            DrmLeaseState::new::<State>(&niri.display_handle, &node)
+                .map_err(|err| warn!("error initializing DRM leasing for {node}: {err:?}"))
+                .ok()
+        };
+
+        let power_key = discovered_render_node.or(render_node).unwrap_or(node);
+        self.migrate_and_prepare_gpu_power_state(niri, node, power_key);
 
         let device = OutputDevice {
             token,
+            connector_scan_retry: None,
+            power_key,
             render_node,
             drm,
             gbm,
-            allocator,
             drm_scanner: DrmScanner::new(),
             surfaces: HashMap::new(),
             known_crtcs: HashMap::new(),
             drm_lease_state,
+            lease_suspended: false,
             active_leases: Vec::new(),
             non_desktop_connectors: HashSet::new(),
         };
-        assert!(self.devices.insert(node, device).is_none());
+        match self.devices.entry(node) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(device);
+            }
+            std::collections::hash_map::Entry::Occupied(_) => {
+                if let Some(render_node) = render_node {
+                    self.gpu_manager.as_mut().remove_node(&render_node);
+                }
+                niri.event_loop.remove(device.token);
+                drop(device); // Drop DRM and GBM before closing the fd.
+                self.sync_gpu_manager_devices();
+                return_device_fd(&mut self.session, device_fd, raw_device_fd);
+                bail!("device {node:?} was unexpectedly already present in self.devices");
+            }
+        }
 
-        self.device_changed(device_id, niri, true);
-
+        if self.scan_device_with_retry(node, niri, true) {
+            self.apply_output_config(niri, false);
+        }
         Ok(())
     }
 
-    fn device_changed(&mut self, device_id: dev_t, niri: &mut Niri, cleanup: bool) {
+    fn scan_device_with_retry(
+        &mut self,
+        node: DrmNode,
+        niri: &mut Niri,
+        mut cleanup: bool,
+    ) -> bool {
+        let Some(device) = self.devices.get_mut(&node) else {
+            return false;
+        };
+        let registration = device.token;
+
+        if let Some(retry) = device.connector_scan_retry.take() {
+            niri.event_loop.remove(retry.timer);
+            // A hotplug can overtake the rescan scheduled by a VT switch.
+            cleanup |= retry.cleanup;
+        }
+        if !device.drm.is_active() {
+            self.check_suspend_device(niri, node);
+            return false;
+        }
+
+        let scanned = self.scan_device(node, niri, cleanup);
+        if cleanup {
+            self.restore_device_properties(node);
+        }
+        if scanned {
+            return true;
+        }
+
+        match schedule_connector_scan_retry(
+            &niri.event_loop,
+            Timer::from_duration(wakeup_retry_delay()),
+            registration,
+            move |state| {
+                let tty = state.backend.tty_checked()?;
+                tty.devices.get(&node).map(|device| device.token)
+            },
+            move |state| {
+                let Some(tty) = state.backend.tty_checked() else {
+                    return;
+                };
+                let Some(device) = tty.devices.get_mut(&node) else {
+                    return;
+                };
+                device.connector_scan_retry = None;
+                let power_key = device.power_key;
+                if !tty.gpu_access_allowed()
+                    || tty
+                        .gpu_power
+                        .get(&power_key)
+                        .is_some_and(|power| power.state != PowerState::Active)
+                {
+                    return;
+                }
+
+                if tty.scan_device(node, &mut state.niri, cleanup) {
+                    if cleanup {
+                        tty.restore_device_properties(node);
+                    }
+                    tty.apply_output_config(&mut state.niri, false);
+                } else {
+                    tty.check_suspend_device(&mut state.niri, node);
+                }
+            },
+        ) {
+            Ok(timer) => {
+                if let Some(device) = self.devices.get_mut(&node) {
+                    device.connector_scan_retry = Some(ConnectorScanRetry { timer, cleanup });
+                }
+            }
+            Err(err) => {
+                warn!("could not schedule connector rescan for {node:?}: {err:?}");
+                self.check_suspend_device(niri, node);
+            }
+        }
+        false
+    }
+
+    pub(crate) fn check_suspend_device(&mut self, niri: &mut Niri, node: DrmNode) {
+        if !self.gpu_access_allowed() {
+            return;
+        }
+
+        let key = self.gpu_power_key(node);
+        let should_suspend = node != self.primary_node
+            && self
+                .gpu_power
+                .get(&key)
+                .map(|power| power.state == PowerState::Active)
+                .unwrap_or(false)
+            && can_suspend_gpu(self, node);
+
+        if !should_suspend {
+            if let Some(power) = self.gpu_power.get_mut(&key) {
+                if let Some(token) = power.suspend_timer.take() {
+                    niri.event_loop.remove(token);
+                }
+            }
+            return;
+        }
+
+        if self
+            .gpu_power
+            .get(&key)
+            .and_then(|power| power.suspend_timer.as_ref())
+            .is_some()
+        {
+            return;
+        }
+
+        debug!("secondary GPU {node:?} idle, suspending in {SUSPEND_TIMEOUT_SECS}s");
+
+        let token = match niri.event_loop.insert_source(
+            Timer::from_duration(std::time::Duration::from_secs(SUSPEND_TIMEOUT_SECS)),
+            move |_, _, state| {
+                let Some(tty) = state.backend.tty_checked() else {
+                    return TimeoutAction::Drop;
+                };
+
+                if let Some(power) = tty.gpu_power.get_mut(&key) {
+                    power.suspend_timer = None;
+                }
+
+                let Some(node) = tty.find_device_for_power_key(key) else {
+                    debug!("secondary GPU timer fired for key {key:?}, but no active primary devices share it; ignoring suspend");
+                    return TimeoutAction::Drop;
+                };
+
+                if !tty.gpu_access_allowed() {
+                    return TimeoutAction::Drop;
+                }
+
+                if !can_suspend_gpu(tty, node) {
+                    return TimeoutAction::Drop;
+                }
+
+                if node == tty.primary_node {
+                    warn!("attempted to suspend primary node; skipping suspend");
+                    return TimeoutAction::Drop;
+                }
+
+                tty.cancel_gpu_power_timers_by_key(&mut state.niri, key);
+
+                // Release stale KMS resources before leaving the GPU idle.
+                for (dev_node, device) in &tty.devices {
+                    if device.power_key == key {
+                        if let Err(err) = device.cleanup_mismatching_resources(&|_, _| true) {
+                            warn!(
+                                "error disabling CRTCs prior to secondary GPU suspend on {dev_node:?}: {err:?}"
+                            );
+                            tty.check_suspend_device(&mut state.niri, node);
+                            return TimeoutAction::Drop;
+                        }
+                    }
+                }
+
+                tty.release_idle_renderers(key);
+
+                if let Some(power) = tty.gpu_power.get_mut(&key) {
+                    power.state = PowerState::Suspended;
+                    power.resume_attempts = 0;
+                    *power.wakeup_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                        WakeupState::Cancelled;
+                }
+
+                debug!("secondary GPU {node:?} timer up, suspending");
+
+                TimeoutAction::Drop
+            },
+        ) {
+            Ok(token) => token,
+            Err(err) => {
+                error!("couldn't set suspend timer for GPU {node:?}: {err:?}");
+                return;
+            }
+        };
+
+        if let Some(power) = self.gpu_power.get_mut(&key) {
+            power.suspend_timer = Some(token);
+        }
+    }
+
+    fn activate_device(&mut self, node: DrmNode) -> anyhow::Result<()> {
+        let device = self.devices.get_mut(&node).context("missing DRM device")?;
+        // Some drivers require a full reset after switching VTs.
+        let force_disable = self
+            .config
+            .borrow()
+            .debug
+            .force_disable_connectors_on_resume;
+        device.drm.activate(force_disable).inspect_err(|err| {
+            warn!("error activating DRM device {node:?}: {err:?}");
+        })?;
+        if device.lease_suspended {
+            if let Some(lease_state) = &mut device.drm_lease_state {
+                lease_state.resume::<State>();
+            }
+            device.lease_suspended = false;
+        }
+        Ok(())
+    }
+
+    fn resume_device(
+        &mut self,
+        niri: &mut Niri,
+        node: DrmNode,
+        retry_failed: bool,
+    ) -> Result<(), ()> {
+        let key = self.gpu_power_key(node);
+        if let Some(power) = self.gpu_power.get_mut(&key) {
+            if power.state != PowerState::Active {
+                if power
+                    .state
+                    .should_wake_for_output(Instant::now(), retry_failed)
+                {
+                    self.start_gpu_wakeup(niri, node, false)?;
+                }
+                return Err(());
+            }
+            if let Some(token) = power.suspend_timer.take() {
+                niri.event_loop.remove(token);
+            }
+        }
+
+        if self
+            .devices
+            .get(&node)
+            .is_some_and(|device| !device.drm.is_active())
+            && self.activate_device(node).is_err()
+        {
+            return Err(());
+        }
+        Ok(())
+    }
+
+    fn device_changed(&mut self, device_id: dev_t, niri: &mut Niri) {
         debug!("device changed: {device_id}");
 
         let Ok(node) = DrmNode::from_dev_id(device_id) else {
             warn!("error creating DrmNode");
             return;
         };
-
-        if node.ty() != NodeType::Primary {
-            debug!("not a primary node, skipping");
+        if node.ty() != NodeType::Primary || self.ignored_nodes.contains(&node) {
             return;
         }
 
-        if self.ignored_nodes.contains(&node) {
-            debug!("node is ignored, skipping");
-            return;
-        }
-
-        let Some(device) = self.devices.get_mut(&node) else {
+        if !self.devices.contains_key(&node) {
+            if let Some(pending) = self.pending_device_inits.get_mut(&node) {
+                let now = Instant::now();
+                let Some(at) = pending.state.hotplug_wakeup_at(now) else {
+                    return;
+                };
+                if at > now {
+                    if pending.timer_token.is_none() {
+                        if let Some(path) = node.dev_path() {
+                            if let Err(err) = self.schedule_pending_init(
+                                niri,
+                                node,
+                                &path,
+                                Timer::from_deadline(at),
+                            ) {
+                                error!("failed to schedule GPU init retry for {node:?}: {err:?}");
+                            }
+                        }
+                    }
+                    return;
+                }
+                self.remove_pending_device_init(niri, &node);
+            }
             if let Some(path) = node.dev_path() {
-                warn!("unknown device; trying to add");
-
-                if let Err(err) = self.device_added(device_id, &path, niri) {
+                if let Err(err) = self.device_added(device_id, &path, niri, false) {
                     warn!("error adding device: {err:?}");
                 }
             } else {
                 warn!("unknown device");
             }
-
             return;
+        }
+
+        let key = self.gpu_power_key(node);
+        if let Some(power) = self.gpu_power.get_mut(&key) {
+            let now = Instant::now();
+            if let Some(at) = power.state.hotplug_wakeup_at(now) {
+                if at <= now {
+                    let _ = self.start_gpu_wakeup(niri, node, false);
+                } else if power.wakeup_timer.is_none() {
+                    let _ = self.schedule_wakeup_check(niri, key, Timer::from_deadline(at));
+                }
+                return;
+            }
+            if power.state != PowerState::Active {
+                return;
+            }
+        }
+
+        if self.resume_device(niri, node, false).is_ok()
+            && self.scan_device_with_retry(node, niri, false)
+        {
+            self.apply_output_config(niri, false);
+        }
+    }
+
+    fn scan_device(&mut self, node: DrmNode, niri: &mut Niri, cleanup: bool) -> bool {
+        let Some(device) = self.devices.get_mut(&node) else {
+            return false;
         };
+
+        if !device.drm.is_active() {
+            return false;
+        }
 
         // DrmScanner will preserve any existing connector-CRTC mapping.
         let scan_result = match device.drm_scanner.scan_connectors(&device.drm) {
             Ok(x) => x,
             Err(err) => {
                 warn!("error scanning connectors: {err:?}");
-                return;
+                return false;
             }
         };
 
@@ -1062,11 +2603,11 @@ impl Tty {
 
         let Some(device) = self.devices.get_mut(&node) else {
             error!("device disappeared");
-            return;
+            return false;
         };
 
-        for crtc in removed {
-            if device.known_crtcs.remove(&crtc).is_none() {
+        for crtc in &removed {
+            if device.known_crtcs.remove(crtc).is_none() {
                 error!("output ID missing for disconnected crtc: {crtc:?}");
             }
         }
@@ -1102,9 +2643,9 @@ impl Tty {
             device.known_crtcs.insert(crtc, info);
         }
 
-        // If the device was just added or resumed, we need to cleanup any disconnected connectors
-        // and planes.
-        if cleanup {
+        // A VT switch may leave KMS state from another compositor.
+        let needs_cleanup = cleanup || !removed.is_empty();
+        if needs_cleanup {
             let device = self.devices.get(&node).unwrap();
 
             // Follow the logic in on_output_config_changed().
@@ -1142,29 +2683,40 @@ impl Tty {
             }
         }
 
-        // This will connect any new connectors if needed, and apply other changes, such as
-        // connecting back the internal laptop monitor once it becomes the only monitor left.
-        //
-        // It will also call refresh_ipc_outputs(), which will catch the disconnected connectors
-        // above.
-        self.on_output_config_changed(niri);
+        true
     }
 
     fn device_removed(&mut self, device_id: dev_t, niri: &mut Niri) {
         debug!("removing device: {device_id}");
 
-        let Ok(node) = DrmNode::from_dev_id(device_id) else {
-            warn!("error creating DrmNode");
+        // The sysfs entry may already be gone when udev reports removal.
+        let node = self
+            .devices
+            .keys()
+            .chain(self.pending_device_inits.keys())
+            .chain(self.gpu_power.keys())
+            .copied()
+            .find(|node| node.ty() == NodeType::Primary && node.dev_id() == device_id);
+        let Some(node) = node else {
+            debug!("ignoring removal of untracked device {device_id}");
             return;
         };
 
-        if node.ty() != NodeType::Primary {
-            debug!("not a primary node, skipping");
-            return;
-        }
+        let key = self.gpu_power_key(node);
 
         let Some(device) = self.devices.get_mut(&node) else {
-            warn!("unknown device");
+            // Stop wakeup thread if udev removed device first.
+            if self.pending_device_inits.contains_key(&node) {
+                self.remove_pending_device_init(niri, &node);
+                debug!("cancelled pending async GPU init for removed device {node:?}");
+            } else {
+                warn!("unknown device");
+            }
+            self.cancel_gpu_power_timers_by_key(niri, key);
+            if let Some(power) = self.gpu_power.remove(&key) {
+                *power.wakeup_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                    WakeupState::Cancelled;
+            }
             return;
         };
 
@@ -1179,20 +2731,35 @@ impl Tty {
         }
 
         let mut device = self.devices.remove(&node).unwrap();
+        if let Some(retry) = device.connector_scan_retry.take() {
+            niri.event_loop.remove(retry.timer);
+        }
         let device_fd = device.drm.device_fd().device_fd();
 
-        if let Some(lease_state) = &mut device.drm_lease_state {
+        if self.find_device_for_power_key(key).is_none() {
+            self.cancel_gpu_power_timers_by_key(niri, key);
+            if let Some(power) = self.gpu_power.remove(&key) {
+                *power.wakeup_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                    WakeupState::Cancelled;
+            }
+        }
+
+        if let Some(mut lease_state) = device.drm_lease_state.take() {
             lease_state.disable_global::<State>();
+            for (connector, _) in device.non_desktop_connectors.drain() {
+                lease_state.withdraw_connector(connector);
+            }
+            device.active_leases.clear();
+            self.retired_lease_states.insert(node, lease_state);
         }
 
         if let Some(render_node) = device.render_node {
             // Sometimes (Asahi DisplayLink), multiple primary nodes will correspond to the same
             // render node. In this case, we want to keep the render node active until the last
             // primary node that uses it is gone.
-            let was_last = !self
-                .devices
-                .values()
-                .any(|device| device.render_node == Some(render_node));
+            let was_last = !self.devices.iter().any(|(other_node, other)| {
+                *other_node != node && other.render_node == Some(render_node)
+            });
 
             if was_last && render_node == self.primary_render_node {
                 debug!("destroying the primary renderer");
@@ -1234,8 +2801,9 @@ impl Tty {
 
             if was_last {
                 self.gpu_manager.as_mut().remove_node(&render_node);
-                // Trigger re-enumeration in order to remove the device from gpu_manager.
-                let _ = self.gpu_manager.devices();
+                // Drop the renderer before returning its fd to the seat.
+                self.sync_gpu_manager_devices();
+                self.update_dmabuf_feedbacks(niri);
             }
         }
 
@@ -1254,6 +2822,92 @@ impl Tty {
             Err(_) => {
                 error!("unable to close DRM device cleanly: fd has unexpected references");
             }
+        }
+    }
+
+    fn register_renderer(
+        &mut self,
+        node: DrmNode,
+        gbm: &GbmDevice<DeviceFd>,
+    ) -> anyhow::Result<Option<DrmNode>> {
+        let display = unsafe { EGLDisplay::new(gbm.clone())? };
+        let egl_device = EGLDevice::device_for_display(&display)?;
+        // Software renderers crash on dma-buf import.
+        if egl_device.is_software() {
+            return Ok(None);
+        }
+
+        let render_node = egl_device
+            .try_get_render_node()
+            .ok()
+            .flatten()
+            .unwrap_or(node);
+        self.gpu_manager
+            .as_mut()
+            .add_node(render_node, gbm.clone())
+            .context("error adding render node to GPU manager")?;
+        Ok(Some(render_node))
+    }
+
+    fn ensure_secondary_renderer(&mut self, node: DrmNode) {
+        let Some(device) = self.devices.get(&node) else {
+            return;
+        };
+        // If a display-only device is already using the primary allocator, keep all its
+        // surfaces on the same renderer until those surfaces are gone.
+        if node == self.primary_node || device.render_node.is_some() || !device.surfaces.is_empty()
+        {
+            return;
+        }
+
+        let gbm = device.gbm.clone();
+        match self.register_renderer(node, &gbm) {
+            Ok(Some(render_node)) => {
+                if let Err(err) = self.gpu_manager.single_renderer(&render_node).map(drop) {
+                    // The KMS device may still work with the primary renderer.
+                    debug!("failed to create renderer for {node:?}: {err:?}");
+                    if self
+                        .devices
+                        .values()
+                        .all(|device| device.render_node != Some(render_node))
+                    {
+                        self.gpu_manager.as_mut().remove_node(&render_node);
+                    }
+                } else {
+                    self.devices.get_mut(&node).unwrap().render_node = Some(render_node);
+                }
+            }
+            Ok(None) => {}
+            Err(err) => debug!("failed to initialize renderer for {node:?}: {err:?}"),
+        }
+    }
+
+    fn release_idle_renderers(&mut self, key: DrmNode) {
+        let mut unused = HashSet::new();
+        for device in self
+            .devices
+            .values_mut()
+            .filter(|device| device.power_key == key)
+        {
+            if let Some(render_node) = device.render_node.take() {
+                unused.insert(render_node);
+            }
+        }
+
+        unused.retain(|&render_node| {
+            self.devices
+                .values()
+                .all(|device| device.render_node != Some(render_node))
+        });
+        if unused.is_empty() {
+            return;
+        }
+        for render_node in unused {
+            self.gpu_manager.as_mut().remove_node(&render_node);
+        }
+        // Drop the cross-GPU copy buffers as well as the renderer.
+        if let Err(err) = self.gpu_manager.invalidate_caches() {
+            warn!("error clearing GPU caches: {err:?}");
         }
     }
 
@@ -1338,6 +2992,25 @@ impl Tty {
         }
 
         debug!("picking mode: {mode:?}");
+
+        self.ensure_secondary_renderer(node);
+        let allocator_gbm = {
+            let device = self.devices.get(&node).context("missing device")?;
+            if device.render_node.is_some() {
+                device.gbm.clone()
+            } else {
+                self.devices
+                    .get(&self.primary_node)
+                    .context("no primary allocator for display-only device")?
+                    .gbm
+                    .clone()
+            }
+        };
+        let allocator = GbmAllocator::new(
+            allocator_gbm,
+            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+        );
+        let device = self.devices.get_mut(&node).unwrap();
 
         let mut orientation = None;
         if let Ok(mut props) = ConnectorProperties::try_new(&device.drm, connector.handle()) {
@@ -1437,6 +3110,24 @@ impl Tty {
         // would still be a bad idea to remove this until Smithay has some kind of full-device
         // modesetting test that is able to "downgrade" existing connector modifiers to get enough
         // bandwidth for a newly connected one.
+        let supported_colors = if self.config.borrow().debug.disable_10bit_output {
+            &SUPPORTED_COLOR_FORMATS[..]
+        } else {
+            &SUPPORTED_COLOR_FORMATS_10BIT[..]
+        };
+
+        let invalid_candidates =
+            if device.render_node.is_none() {
+                Some(supported_colors.iter().copied().map(|code| {
+                    smithay::backend::allocator::Format {
+                        code,
+                        modifier: Modifier::Invalid,
+                    }
+                }))
+            } else {
+                None
+            };
+
         let render_formats = render_formats
             .iter()
             .copied()
@@ -1464,22 +3155,17 @@ impl Tty {
 
                 !is_ccs
             })
+            .chain(invalid_candidates.into_iter().flatten())
             .collect::<FormatSet>();
 
-        let color_formats = if self.config.borrow().debug.disable_10bit_output {
-            &SUPPORTED_COLOR_FORMATS[..]
-        } else {
-            &SUPPORTED_COLOR_FORMATS_10BIT[..]
-        }
-        .iter()
-        .copied();
+        let color_formats = supported_colors.iter().copied();
 
         // Create the compositor.
         let res = DrmCompositor::new(
             OutputModeSource::Auto(output.downgrade()),
             surface,
             None,
-            device.allocator.clone(),
+            allocator.clone(),
             GbmFramebufferExporter::new(device.gbm.clone(), device.render_node.into()),
             color_formats.clone(),
             // This is only used to pick a good internal format, so it can use the surface's render
@@ -1494,11 +3180,22 @@ impl Tty {
             Err(err) => {
                 warn!("error creating DRM compositor, will try with invalid modifier: {err:?}");
 
-                let render_formats = render_formats
+                let mut invalid_render_formats = render_formats
                     .iter()
                     .copied()
                     .filter(|format| format.modifier == Modifier::Invalid)
                     .collect::<FormatSet>();
+
+                if invalid_render_formats.indexset().is_empty() {
+                    invalid_render_formats = supported_colors
+                        .iter()
+                        .copied()
+                        .map(|code| smithay::backend::allocator::Format {
+                            code,
+                            modifier: Modifier::Invalid,
+                        })
+                        .collect::<FormatSet>();
+                }
 
                 // DrmCompositor::new() consumed the surface...
                 let surface = device
@@ -1509,10 +3206,10 @@ impl Tty {
                     OutputModeSource::Auto(output.downgrade()),
                     surface,
                     None,
-                    device.allocator.clone(),
+                    allocator,
                     GbmFramebufferExporter::new(device.gbm.clone(), device.render_node.into()),
                     color_formats,
-                    render_formats,
+                    invalid_render_formats,
                     device.drm.cursor_size(),
                     Some(device.gbm.clone()),
                 )
@@ -2203,16 +3900,25 @@ impl Tty {
                     }
                 }
 
-                let vrr_supported = surface
-                    .map(|surface| {
-                        matches!(
-                            surface.compositor.vrr_supported(connector.handle()),
-                            Ok(VrrSupport::Supported | VrrSupport::RequiresModeset)
-                        )
-                    })
-                    .unwrap_or_else(|| {
-                        is_vrr_capable(&device.drm, connector.handle()) == Some(true)
-                    });
+                let power_key = self.gpu_power_key(*node);
+                let can_query = self.gpu_access_allowed()
+                    && device.drm.is_active()
+                    && self
+                        .gpu_power
+                        .get(&power_key)
+                        .is_none_or(|p| p.state == PowerState::Active);
+
+                let vrr_supported = can_query
+                    && surface
+                        .map(|surface| {
+                            matches!(
+                                surface.compositor.vrr_supported(connector.handle()),
+                                Ok(VrrSupport::Supported | VrrSupport::RequiresModeset)
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            is_vrr_capable(&device.drm, connector.handle()) == Some(true)
+                        });
                 let vrr_enabled = surface.is_some_and(|surface| surface.compositor.vrr_enabled());
 
                 let logical = niri
@@ -2230,7 +3936,11 @@ impl Tty {
                     OutputId::next()
                 });
 
-                let props = ConnectorProperties::try_new(&device.drm, connector.handle()).ok();
+                let props = if !can_query {
+                    None
+                } else {
+                    ConnectorProperties::try_new(&device.drm, connector.handle()).ok()
+                };
                 let max_bpc = props.as_ref().and_then(|p| p.find(c"max bpc").ok());
                 let max_bpc = max_bpc.and_then(|(info, value)| {
                     info.value_type()
@@ -2347,7 +4057,7 @@ impl Tty {
         let _span = tracy_client::span!("Tty::update_ignored_nodes_config");
 
         // If we're inactive, we can't do anything, but we'll recompute in ActivateSession.
-        if !self.session.is_active() {
+        if !self.gpu_access_allowed() {
             return;
         }
 
@@ -2363,6 +4073,13 @@ impl Tty {
             .device_list()
             .map(|(device_id, path)| (device_id, path.to_owned()))
             .collect::<HashMap<_, _>>();
+
+        prune_pending_device_inits(
+            &mut self.pending_device_inits,
+            &niri.event_loop,
+            &self.ignored_nodes,
+            |node| device_list.contains_key(&node.dev_id()),
+        );
 
         let removed_devices = self
             .devices
@@ -2383,7 +4100,7 @@ impl Tty {
         }
 
         for (device_id, path) in device_list {
-            if let Err(err) = self.device_added(device_id, &path, niri) {
+            if let Err(err) = self.device_added(device_id, &path, niri, false) {
                 warn!("error adding device {path:?}: {err:?}");
             }
         }
@@ -2410,14 +4127,27 @@ impl Tty {
     }
 
     pub fn on_output_config_changed(&mut self, niri: &mut Niri) {
+        // Applying connector changes after a GPU wakes isn't a new retry request.
+        self.apply_output_config(niri, true);
+    }
+
+    fn apply_output_config(&mut self, niri: &mut Niri, retry_failed: bool) {
         let _span = tracy_client::span!("Tty::on_output_config_changed");
 
-        // If we're inactive, we can't do anything, so just set a flag for later.
-        if !self.session.is_active() {
-            self.update_output_config_on_resume = true;
+        // refresh_devices() applies the current config when the session resumes.
+        if !self.gpu_access_allowed() {
             return;
         }
-        self.update_output_config_on_resume = false;
+
+        let disable_suspend = self.config.borrow().debug.disable_idle_drm_device_suspend;
+        let was_disabled = mem::replace(&mut self.disable_idle_drm_device_suspend, disable_suspend);
+        if disable_suspend && !was_disabled {
+            for power in self.gpu_power.values_mut() {
+                if matches!(power.state, PowerState::Failed { .. }) {
+                    power.state = PowerState::Suspended;
+                }
+            }
+        }
 
         // Figure out if we should disable laptop panels.
         let disable_laptop_panels = self.should_disable_laptop_panels(niri.is_lid_closed);
@@ -2646,13 +4376,51 @@ impl Tty {
         // startup, when multiple connectors appear at once.
         to_connect.sort_unstable_by(|a, b| a.3.compare(&b.3));
 
+        let mut failed_resume_nodes = HashSet::new();
+
         for (node, connector, crtc, _name) in to_connect {
+            if failed_resume_nodes.contains(&node) {
+                continue;
+            }
+
+            if self.resume_device(niri, node, retry_failed).is_err() {
+                failed_resume_nodes.insert(node);
+                continue;
+            }
+
             if let Err(err) = self.connector_connected(niri, node, connector, crtc) {
                 warn!("error connecting connector: {err:?}");
             }
         }
 
         self.refresh_ipc_outputs(niri);
+
+        let nodes: Vec<_> = self.devices.keys().copied().collect();
+        for node in nodes {
+            let key = self.gpu_power_key(node);
+            let keep_active = disable_suspend
+                || self
+                    .gpu_power
+                    .get(&key)
+                    .is_some_and(|p| p.disable_suspend_due_to_nvidia_vram);
+            if keep_active {
+                if !failed_resume_nodes.contains(&node)
+                    && self.resume_device(niri, node, retry_failed).is_ok()
+                {
+                    self.ensure_secondary_renderer(node);
+                }
+            } else {
+                self.check_suspend_device(niri, node);
+            }
+        }
+    }
+
+    pub(crate) fn drm_lease_state(&mut self, node: DrmNode) -> &mut DrmLeaseState {
+        self.devices
+            .get_mut(&node)
+            .and_then(|device| device.drm_lease_state.as_mut())
+            .or_else(|| self.retired_lease_states.get_mut(&node))
+            .expect("missing state for DRM lease protocol object")
     }
 
     pub fn get_device_from_node(&mut self, node: DrmNode) -> Option<&mut OutputDevice> {
@@ -3632,7 +5400,7 @@ mod tests {
     use niri_config::output::Modeline;
     use niri_ipc::{HSyncPolarity, VSyncPolarity};
 
-    use crate::backend::tty::{calculate_drm_mode_from_modeline, calculate_mode_cvt};
+    use super::*;
 
     #[test]
     fn test_calculate_drmmode_from_modeline() {
@@ -3780,5 +5548,368 @@ mod tests {
         for (width, height) in [(u16::MAX, u16::MAX), (u16::MAX, 1), (1, u16::MAX)] {
             calculate_mode_cvt(width, height, 60.0);
         }
+    }
+
+    #[test]
+    fn test_gpu_gate_stops_new_access_and_drains_existing_access() {
+        let gate = GpuGate::new();
+        let active = gate.acquire_guard(0).unwrap();
+        assert_eq!(gate.active_access_guards.load(Ordering::SeqCst), 1);
+
+        gate.open_allowed.store(false, Ordering::SeqCst);
+        assert!(gate.acquire_guard(0).is_none());
+
+        gate.pm_generation.fetch_add(1, Ordering::SeqCst);
+        gate.open_allowed.store(true, Ordering::SeqCst);
+        assert!(gate.acquire_guard(0).is_none());
+        assert_eq!(gate.active_access_guards.load(Ordering::SeqCst), 1);
+
+        drop(active);
+        assert_eq!(gate.active_access_guards.load(Ordering::SeqCst), 0);
+        assert!(gate.acquire_guard(1).is_some());
+    }
+
+    #[test]
+    fn hotplug_during_cooldown_defers_only_one_wakeup() {
+        let now = Instant::now();
+        let retry_at = now + Duration::from_secs(2);
+        let mut waking = PowerState::WakingUp {
+            generation: 7,
+            hotplug: WakeHotplug::Listen,
+        };
+        assert_eq!(waking.wakeup_failed(now), None);
+        assert_eq!(waking.hotplug_wakeup_at(now), Some(retry_at));
+        assert_eq!(
+            waking.hotplug_wakeup_at(retry_at - Duration::from_millis(1)),
+            Some(retry_at)
+        );
+
+        let mut deferred = PowerState::WakingUp {
+            generation: 8,
+            hotplug: WakeHotplug::Deferred,
+        };
+        assert_eq!(deferred.wakeup_failed(retry_at), None);
+        let next_retry_at = retry_at + Duration::from_secs(2);
+        assert_eq!(
+            deferred.hotplug_wakeup_at(next_retry_at - Duration::from_millis(1)),
+            None
+        );
+        assert_eq!(
+            deferred.hotplug_wakeup_at(next_retry_at),
+            Some(next_retry_at)
+        );
+
+        assert_eq!(PowerState::Suspended.hotplug_wakeup_at(now), Some(now));
+        assert_eq!(PowerState::Active.hotplug_wakeup_at(now), None);
+    }
+
+    #[test]
+    fn retry_failed_output_after_cooldown_on_config_change() {
+        let failed_at = Instant::now();
+        let mut state = PowerState::WakingUp {
+            generation: 1,
+            hotplug: WakeHotplug::Listen,
+        };
+        assert_eq!(state.wakeup_failed(failed_at), None);
+
+        let retry_at = failed_at + Duration::from_secs(2);
+        assert!(!state.should_wake_for_output(retry_at - Duration::from_millis(1), true));
+        assert!(!state.should_wake_for_output(retry_at, false));
+        assert!(state.should_wake_for_output(retry_at, true));
+        assert!(PowerState::Suspended.should_wake_for_output(failed_at, false));
+    }
+
+    #[test]
+    fn hotplug_during_first_wake_dispatches_one_retry_if_wake_fails() {
+        struct Fixture {
+            power: GpuPowerState,
+            wakeups: Vec<Instant>,
+        }
+
+        fn retry(when: Instant, fixture: &mut Fixture) {
+            fixture.power.wakeup_timer = None;
+            if fixture.power.state.deferred_hotplug_due(when) {
+                fixture.wakeups.push(when);
+                fixture.power.state = PowerState::WakingUp {
+                    generation: 2,
+                    hotplug: WakeHotplug::Deferred,
+                };
+            }
+        }
+
+        let failed_at = Instant::now() - Duration::from_secs(6);
+        let retry_at = failed_at + Duration::from_secs(2);
+        let mut fixture = Fixture {
+            power: GpuPowerState::new(false),
+            wakeups: Vec::new(),
+        };
+        fixture.power.state = PowerState::WakingUp {
+            generation: 1,
+            hotplug: WakeHotplug::Listen,
+        };
+        let mut event_loop = smithay::reexports::calloop::EventLoop::try_new().unwrap();
+
+        assert_eq!(fixture.power.state.hotplug_wakeup_at(failed_at), None);
+        assert_eq!(fixture.power.state.hotplug_wakeup_at(failed_at), None);
+        fixture
+            .power
+            .fail_wakeup(&event_loop.handle(), failed_at, retry)
+            .unwrap();
+        assert!(!fixture
+            .power
+            .state
+            .deferred_hotplug_due(retry_at - Duration::from_millis(1)));
+        event_loop.dispatch(Duration::ZERO, &mut fixture).unwrap();
+        assert_eq!(fixture.wakeups, [retry_at]);
+
+        assert_eq!(fixture.power.state.hotplug_wakeup_at(retry_at), None);
+        fixture
+            .power
+            .fail_wakeup(&event_loop.handle(), retry_at, retry)
+            .unwrap();
+        event_loop.dispatch(Duration::ZERO, &mut fixture).unwrap();
+        assert_eq!(fixture.wakeups, [retry_at]);
+    }
+
+    #[test]
+    fn cold_init_retries_once_after_setup_failure_or_pending_hotplug() {
+        struct Fixture {
+            pending: PendingDeviceInit,
+            attempts: Vec<Instant>,
+        }
+
+        fn retry(when: Instant, fixture: &mut Fixture) {
+            fixture.pending.timer_token = None;
+            if fixture.pending.state.deferred_hotplug_due(when) {
+                fixture.attempts.push(when);
+                fixture.pending = PendingDeviceInit::new(2, WakeHotplug::Deferred);
+            }
+        }
+
+        for (failure, hotplug, expect_retry) in [
+            (InitFailure::Wakeup, false, false),
+            (InitFailure::Wakeup, true, true),
+            (InitFailure::Setup, false, true),
+        ] {
+            let failed_at = Instant::now() - Duration::from_secs(6);
+            let retry_at = failed_at + Duration::from_secs(2);
+            let mut fixture = Fixture {
+                pending: PendingDeviceInit::new(1, WakeHotplug::Listen),
+                attempts: Vec::new(),
+            };
+            let mut event_loop = smithay::reexports::calloop::EventLoop::try_new().unwrap();
+            if hotplug {
+                assert_eq!(fixture.pending.state.hotplug_wakeup_at(failed_at), None);
+                assert_eq!(fixture.pending.state.hotplug_wakeup_at(failed_at), None);
+            }
+            fixture
+                .pending
+                .fail(&event_loop.handle(), failed_at, failure, retry)
+                .unwrap();
+            event_loop.dispatch(Duration::ZERO, &mut fixture).unwrap();
+
+            if expect_retry {
+                assert_eq!(fixture.attempts, [retry_at], "{failure:?}");
+                if hotplug {
+                    assert_eq!(fixture.pending.state.hotplug_wakeup_at(retry_at), None);
+                }
+                fixture
+                    .pending
+                    .fail(&event_loop.handle(), retry_at, failure, retry)
+                    .unwrap();
+                event_loop.dispatch(Duration::ZERO, &mut fixture).unwrap();
+                assert_eq!(fixture.attempts, [retry_at], "{failure:?}");
+            } else {
+                assert!(fixture.attempts.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn removing_pending_device_cancels_its_cold_hotplug_retry() {
+        let failure = Instant::now() - Duration::from_secs(3);
+        let mut pending = PendingDeviceInit::new(1, WakeHotplug::Listen);
+        let worker = pending.wakeup_state.clone();
+        pending.state.hotplug_wakeup_at(failure);
+        let mut event_loop = smithay::reexports::calloop::EventLoop::<usize>::try_new().unwrap();
+
+        pending
+            .fail(
+                &event_loop.handle(),
+                failure,
+                InitFailure::Wakeup,
+                |_, wakeups| *wakeups += 1,
+            )
+            .unwrap();
+        assert!(pending.timer_token.is_some());
+        pending.cancel(&event_loop.handle());
+
+        let mut wakeups = 0;
+        event_loop.dispatch(Duration::ZERO, &mut wakeups).unwrap();
+        assert_eq!(wakeups, 0);
+        assert!(matches!(*worker.lock().unwrap(), WakeupState::Cancelled));
+    }
+
+    #[test]
+    fn ignoring_a_pending_device_cancels_its_worker_and_retry() {
+        let [ignored, unplugged, kept] = [0, 1, 2];
+        let mut event_loop = smithay::reexports::calloop::EventLoop::try_new().unwrap();
+        let handle = event_loop.handle();
+
+        let mut workers = HashMap::new();
+        let mut pending_inits = HashMap::new();
+        for node in [ignored, unplugged, kept] {
+            let mut pending = PendingDeviceInit::new(1, WakeHotplug::Listen);
+            workers.insert(node, pending.wakeup_state.clone());
+            schedule_wakeup_timer(
+                &handle,
+                &mut pending.timer_token,
+                Timer::immediate(),
+                move |_, retries: &mut Vec<_>| retries.push(node),
+            )
+            .unwrap();
+            pending_inits.insert(node, pending);
+        }
+
+        prune_pending_device_inits(
+            &mut pending_inits,
+            &handle,
+            &HashSet::from([ignored]),
+            |node| [ignored, kept].contains(node),
+        );
+
+        let mut retries = Vec::new();
+        event_loop.dispatch(Duration::ZERO, &mut retries).unwrap();
+        assert_eq!(retries, [kept]);
+        assert_eq!(pending_inits.len(), 1);
+        assert!(pending_inits.contains_key(&kept));
+        for node in [ignored, unplugged] {
+            assert!(matches!(
+                *workers[&node].lock().unwrap(),
+                WakeupState::Cancelled
+            ));
+        }
+        assert!(matches!(
+            *workers[&kept].lock().unwrap(),
+            WakeupState::Pending
+        ));
+    }
+
+    #[test]
+    fn connector_scan_retry_only_runs_once_for_live_registration() {
+        let mut event_loop = smithay::reexports::calloop::EventLoop::try_new().unwrap();
+        let handle = event_loop.handle();
+        let make_device = || {
+            handle
+                .insert_source(Timer::from_duration(Duration::from_secs(60)), |_, _, _| {
+                    TimeoutAction::Drop
+                })
+                .unwrap()
+        };
+        let first = make_device();
+
+        struct Fixture {
+            device: Option<RegistrationToken>,
+            scans: Vec<Option<RegistrationToken>>,
+        }
+        let mut fixture = Fixture {
+            device: Some(first),
+            scans: Vec::new(),
+        };
+        let schedule = |token| {
+            schedule_connector_scan_retry(
+                &handle,
+                Timer::immediate(),
+                token,
+                |fixture: &mut Fixture| fixture.device,
+                |fixture| fixture.scans.push(fixture.device),
+            )
+            .unwrap();
+        };
+
+        schedule(first);
+        event_loop.dispatch(Duration::ZERO, &mut fixture).unwrap();
+        event_loop.dispatch(Duration::ZERO, &mut fixture).unwrap();
+        assert_eq!(fixture.scans, [Some(first)]);
+
+        schedule(first);
+        handle.remove(first);
+        let replacement = make_device();
+        assert_ne!(first, replacement);
+        fixture.device = Some(replacement);
+        event_loop.dispatch(Duration::ZERO, &mut fixture).unwrap();
+        assert_eq!(fixture.scans, [Some(first)]);
+
+        schedule(replacement);
+        fixture.device = None;
+        event_loop.dispatch(Duration::ZERO, &mut fixture).unwrap();
+        assert_eq!(fixture.scans, [Some(first)]);
+    }
+
+    #[test]
+    fn test_migrate_gpu_power_state_cancels_timers() {
+        let [early, actual] = [0, 1];
+        let mut event_loop = smithay::reexports::calloop::EventLoop::<usize>::try_new().unwrap();
+        let mut power = GpuPowerState::new(false);
+        for timer in [&mut power.suspend_timer, &mut power.wakeup_timer] {
+            *timer = Some(
+                event_loop
+                    .handle()
+                    .insert_source(Timer::immediate(), |_, _, fired| {
+                        *fired += 1;
+                        TimeoutAction::Drop
+                    })
+                    .unwrap(),
+            );
+        }
+        let worker = power.wakeup_state.clone();
+        let mut powers = HashMap::from([(early, power)]);
+        migrate_gpu_power_state(&mut powers, early, actual, &event_loop.handle());
+        let mut fired = 0;
+        event_loop.dispatch(Duration::ZERO, &mut fired).unwrap();
+        assert_eq!(fired, 0);
+        assert!(powers.is_empty());
+        assert!(matches!(*worker.lock().unwrap(), WakeupState::Cancelled));
+
+        let mut power = GpuPowerState::new(false);
+        power.suspend_timer = Some(
+            event_loop
+                .handle()
+                .insert_source(Timer::immediate(), |_, _, fired| {
+                    *fired += 1;
+                    TimeoutAction::Drop
+                })
+                .unwrap(),
+        );
+        powers.insert(actual, power);
+        migrate_gpu_power_state(&mut powers, actual, actual, &event_loop.handle());
+        event_loop.dispatch(Duration::ZERO, &mut fired).unwrap();
+        assert_eq!(fired, 1);
+        assert!(powers.contains_key(&actual));
+    }
+
+    #[test]
+    fn wakeup_result_hands_over_fd_only_for_matching_generation() {
+        let (mut reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let file = std::fs::File::from(std::os::fd::OwnedFd::from(writer));
+        let mut state = WakeupState::Woken {
+            file,
+            generation: 7,
+        };
+        assert!(state.take_result(6).is_none());
+        let mut fd = state.take_result(7).unwrap().unwrap().unwrap();
+        assert!(state.take_result(7).unwrap().is_err());
+
+        use std::io::{Read, Write};
+        fd.write_all(b"x").unwrap();
+        let mut byte = [0];
+        reader.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, *b"x");
+
+        let mut state = WakeupState::WokenNoFd { generation: 9 };
+        assert!(state.take_result(8).is_none());
+        assert!(state.take_result(9).unwrap().unwrap().is_none());
+        assert!(state.take_result(9).unwrap().is_err());
     }
 }
