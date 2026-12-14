@@ -378,19 +378,13 @@ impl InputMethodHandler for State {
     fn popup_repositioned(&mut self, surface: PopupSurface) {
         let popup = PopupKind::InputMethod(surface);
         self.unconstrain_popup(&popup);
-
-        if let Some(output) = self.output_for_popup(&popup) {
-            self.niri.queue_redraw(&output.clone());
-        }
+        self.queue_popup_redraw(&popup);
     }
 
     fn dismiss_popup(&mut self, surface: PopupSurface) {
         if let Some(parent) = surface.get_parent().map(|parent| parent.surface.clone()) {
             let popup = PopupKind::InputMethod(surface);
-            if let Some(output) = self.output_for_popup(&popup) {
-                self.niri.queue_redraw(&output.clone());
-            }
-
+            self.queue_popup_redraw(&popup);
             let _ = PopupManager::dismiss_popup(&parent, &popup);
         }
     }
