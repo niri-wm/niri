@@ -5784,30 +5784,39 @@ fn bind_allowed_during_screenshot(bind: &Bind, pressed: bool) -> bool {
     }
 }
 
-/// Helper function to apply custom acceleration curve if configured.
-/// Requires libinput 1.23+ (enabled via the `libinput_1_23` feature on the `input` crate).
+fn use_default_accel_profile(device: &mut input::Device) {
+    if let Some(default) = device.config_accel_default_profile() {
+        if default != input::AccelProfile::Custom {
+            let _ = device.config_accel_set_profile(default);
+        }
+    }
+}
+
 fn apply_custom_accel_curve(device: &mut input::Device, curve: &niri_config::AccelProfileCurve) {
     let Some(accel_config) = input::AccelConfig::new(input::AccelProfile::Custom) else {
-        warn!(
-            "Failed to create custom acceleration config. Curve step={}, points={:?}. Using default acceleration instead.",
-            curve.step, curve.points
-        );
+        warn!("failed to create custom accel config");
+        use_default_accel_profile(device);
         return;
     };
 
-    if let Err(err) = accel_config.set_points(input::AccelType::Motion, curve.step, &curve.points) {
-        warn!(
-            "Failed to set custom acceleration curve points. Curve step={}, points={:?}. Error: {:?}. Using default acceleration instead.",
-            curve.step, curve.points, err
-        );
-        return;
+    let result = accel_config
+        .set_points(input::AccelType::Motion, curve.step, &curve.points)
+        .and_then(|()| device.config_accel_apply(accel_config));
+    if let Err(err) = result {
+        warn!("failed to apply custom accel curve: {err:?}");
+        use_default_accel_profile(device);
     }
+}
 
-    if let Err(err) = device.config_accel_apply(accel_config) {
-        warn!(
-            "Failed to apply custom acceleration curve. Curve step={}, points={:?}. Error: {:?}. Using default acceleration instead.",
-            curve.step, curve.points, err
-        );
+fn apply_accel_profile(device: &mut input::Device, profile: &niri_config::AccelProfile) {
+    match profile {
+        niri_config::AccelProfile::Custom(curve) => apply_custom_accel_curve(device, curve),
+        niri_config::AccelProfile::Adaptive => {
+            let _ = device.config_accel_set_profile(input::AccelProfile::Adaptive);
+        }
+        niri_config::AccelProfile::Flat => {
+            let _ = device.config_accel_set_profile(input::AccelProfile::Flat);
+        }
     }
 }
 
@@ -5848,15 +5857,8 @@ pub fn apply_libinput_settings(
             let _ = device.config_tap_set_drag_enabled(default);
         }
 
-        if let Some(accel_profile) = c.accel_profile {
-            let _ = device.config_accel_set_profile(accel_profile.into());
-
-            // Apply custom curve if configured
-            if accel_profile == niri_config::AccelProfile::Custom {
-                if let Some(curve) = &c.accel_custom_curve {
-                    apply_custom_accel_curve(device, curve);
-                }
-            }
+        if let Some(accel_profile) = &c.accel_profile {
+            apply_accel_profile(device, accel_profile);
         } else if let Some(default) = device.config_accel_default_profile() {
             let _ = device.config_accel_set_profile(default);
         }
@@ -5933,15 +5935,8 @@ pub fn apply_libinput_settings(
         let _ = device.config_left_handed_set(c.left_handed);
         let _ = device.config_middle_emulation_set_enabled(c.middle_emulation);
 
-        if let Some(accel_profile) = c.accel_profile {
-            let _ = device.config_accel_set_profile(accel_profile.into());
-
-            // Apply custom curve if configured
-            if accel_profile == niri_config::AccelProfile::Custom {
-                if let Some(curve) = &c.accel_custom_curve {
-                    apply_custom_accel_curve(device, curve);
-                }
-            }
+        if let Some(accel_profile) = &c.accel_profile {
+            apply_accel_profile(device, accel_profile);
         } else if let Some(default) = device.config_accel_default_profile() {
             let _ = device.config_accel_set_profile(default);
         }
@@ -5987,15 +5982,8 @@ pub fn apply_libinput_settings(
         let _ = device.config_middle_emulation_set_enabled(c.middle_emulation);
         let _ = device.config_left_handed_set(c.left_handed);
 
-        if let Some(accel_profile) = c.accel_profile {
-            let _ = device.config_accel_set_profile(accel_profile.into());
-
-            // Apply custom curve if configured
-            if accel_profile == niri_config::AccelProfile::Custom {
-                if let Some(curve) = &c.accel_custom_curve {
-                    apply_custom_accel_curve(device, curve);
-                }
-            }
+        if let Some(accel_profile) = &c.accel_profile {
+            apply_accel_profile(device, accel_profile);
         } else if let Some(default) = device.config_accel_default_profile() {
             let _ = device.config_accel_set_profile(default);
         }
@@ -6041,15 +6029,8 @@ pub fn apply_libinput_settings(
         let _ = device.config_left_handed_set(c.left_handed);
         let _ = device.config_middle_emulation_set_enabled(c.middle_emulation);
 
-        if let Some(accel_profile) = c.accel_profile {
-            let _ = device.config_accel_set_profile(accel_profile.into());
-
-            // Apply custom curve if configured
-            if accel_profile == niri_config::AccelProfile::Custom {
-                if let Some(curve) = &c.accel_custom_curve {
-                    apply_custom_accel_curve(device, curve);
-                }
-            }
+        if let Some(accel_profile) = &c.accel_profile {
+            apply_accel_profile(device, accel_profile);
         } else if let Some(default) = device.config_accel_default_profile() {
             let _ = device.config_accel_set_profile(default);
         }

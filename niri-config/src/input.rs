@@ -220,10 +220,8 @@ pub struct Touchpad {
     pub click_method: Option<ClickMethod>,
     #[knuffel(child, unwrap(argument), default)]
     pub accel_speed: FloatOrInt<-1, 1>,
-    #[knuffel(child, unwrap(argument, str))]
-    pub accel_profile: Option<AccelProfile>,
     #[knuffel(child)]
-    pub accel_custom_curve: Option<AccelProfileCurve>,
+    pub accel_profile: Option<AccelProfile>,
     #[knuffel(child, unwrap(argument, str))]
     pub scroll_method: Option<ScrollMethod>,
     #[knuffel(child, unwrap(argument))]
@@ -252,10 +250,8 @@ pub struct Mouse {
     pub natural_scroll: bool,
     #[knuffel(child, unwrap(argument), default)]
     pub accel_speed: FloatOrInt<-1, 1>,
-    #[knuffel(child, unwrap(argument, str))]
-    pub accel_profile: Option<AccelProfile>,
     #[knuffel(child)]
-    pub accel_custom_curve: Option<AccelProfileCurve>,
+    pub accel_profile: Option<AccelProfile>,
     #[knuffel(child, unwrap(argument, str))]
     pub scroll_method: Option<ScrollMethod>,
     #[knuffel(child, unwrap(argument))]
@@ -278,10 +274,8 @@ pub struct Trackpoint {
     pub natural_scroll: bool,
     #[knuffel(child, unwrap(argument), default)]
     pub accel_speed: FloatOrInt<-1, 1>,
-    #[knuffel(child, unwrap(argument, str))]
-    pub accel_profile: Option<AccelProfile>,
     #[knuffel(child)]
-    pub accel_custom_curve: Option<AccelProfileCurve>,
+    pub accel_profile: Option<AccelProfile>,
     #[knuffel(child, unwrap(argument, str))]
     pub scroll_method: Option<ScrollMethod>,
     #[knuffel(child, unwrap(argument))]
@@ -302,10 +296,8 @@ pub struct Trackball {
     pub natural_scroll: bool,
     #[knuffel(child, unwrap(argument), default)]
     pub accel_speed: FloatOrInt<-1, 1>,
-    #[knuffel(child, unwrap(argument, str))]
-    pub accel_profile: Option<AccelProfile>,
     #[knuffel(child)]
-    pub accel_custom_curve: Option<AccelProfileCurve>,
+    pub accel_profile: Option<AccelProfile>,
     #[knuffel(child, unwrap(argument, str))]
     pub scroll_method: Option<ScrollMethod>,
     #[knuffel(child, unwrap(argument))]
@@ -333,20 +325,104 @@ impl From<ClickMethod> for input::ClickMethod {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum AccelProfile {
     Adaptive,
     Flat,
-    Custom,
+    Custom(AccelProfileCurve),
 }
 
-impl From<AccelProfile> for input::AccelProfile {
-    fn from(value: AccelProfile) -> Self {
-        match value {
-            AccelProfile::Adaptive => Self::Adaptive,
-            AccelProfile::Flat => Self::Flat,
-            // Custom profile requires libinput 1.23+ which is now available in input crate 0.10.0
-            AccelProfile::Custom => Self::Custom,
+impl<S: knuffel::traits::ErrorSpan> knuffel::Decode<S> for AccelProfile {
+    fn decode_node(
+        node: &knuffel::ast::SpannedNode<S>,
+        ctx: &mut knuffel::decode::Context<S>,
+    ) -> Result<Self, DecodeError<S>> {
+        if let Some(type_name) = &node.type_name {
+            ctx.emit_error(DecodeError::unexpected(
+                type_name,
+                "type name",
+                "no type name expected for this node",
+            ));
+        }
+
+        for name in node.properties.keys() {
+            ctx.emit_error(DecodeError::unexpected(
+                name,
+                "property",
+                format!("unexpected property `{}`", name.escape_default()),
+            ));
+        }
+
+        let mut arguments = node.arguments.iter();
+        let Some(argument) = arguments.next() else {
+            return Err(DecodeError::missing(
+                node,
+                "argument `accel profile` is required",
+            ));
+        };
+        let profile: String = knuffel::traits::DecodeScalar::decode(argument, ctx)?;
+
+        if let Some(surplus) = arguments.next() {
+            ctx.emit_error(DecodeError::unexpected(
+                &surplus.literal,
+                "argument",
+                "unexpected argument",
+            ));
+        }
+
+        match profile.as_str() {
+            "adaptive" | "flat" => {
+                for child in node.children() {
+                    ctx.emit_error(DecodeError::unexpected(
+                        child,
+                        "node",
+                        format!(
+                            "node `{}` is not allowed inside `accel-profile \"{profile}\"`",
+                            child.node_name.escape_default()
+                        ),
+                    ));
+                }
+                if profile == "adaptive" {
+                    Ok(Self::Adaptive)
+                } else {
+                    Ok(Self::Flat)
+                }
+            }
+            "custom" => {
+                let children: &[knuffel::ast::SpannedNode<S>] =
+                    node.children.as_ref().map(|c| &c[..]).unwrap_or(&[]);
+                let curve =
+                    <AccelProfileCurve as knuffel::traits::DecodeChildren<S>>::decode_children(
+                        children,
+                        ctx,
+                    )?;
+
+                if !(curve.step.is_finite() && curve.step > 0.) {
+                    ctx.emit_error(DecodeError::conversion(
+                        node,
+                        "`step` must be greater than zero",
+                    ));
+                }
+                if curve.points.is_empty() {
+                    ctx.emit_error(DecodeError::conversion(
+                        node,
+                        "`points` must contain at least one value",
+                    ));
+                } else if curve.points.iter().any(|point| !point.is_finite()) {
+                    ctx.emit_error(DecodeError::conversion(
+                        node,
+                        "`points` must contain only finite values",
+                    ));
+                }
+
+                Ok(Self::Custom(curve))
+            }
+            _ => Err(DecodeError::conversion(
+                &argument.literal,
+                format!(
+                    "invalid accel profile `{profile}`, can be \"adaptive\", \"flat\", or \"custom\""
+                ),
+            )),
         }
     }
 }
@@ -515,21 +591,6 @@ impl FromStr for ClickMethod {
     }
 }
 
-impl FromStr for AccelProfile {
-    type Err = miette::Error;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "adaptive" => Ok(Self::Adaptive),
-            "flat" => Ok(Self::Flat),
-            "custom" => Ok(Self::Custom),
-            _ => Err(miette!(
-                r#"invalid accel profile, can be "adaptive", "flat", or "custom""#
-            )),
-        }
-    }
-}
-
 impl FromStr for ScrollMethod {
     type Err = miette::Error;
 
@@ -615,6 +676,16 @@ mod tests {
             .map_err(miette::Report::new)
             .unwrap();
         Input::from_part(&part)
+    }
+
+    #[track_caller]
+    fn do_parse_error(text: &str, message: &str) {
+        let err = knuffel::parse::<InputPart>("test.kdl", text).unwrap_err();
+        let err = format!("{err:?}");
+        assert!(
+            err.contains(message),
+            "expected {message:?} in parse error:\n{err}"
+        );
     }
 
     #[test]
@@ -891,14 +962,12 @@ mod tests {
 
     #[test]
     fn parse_custom_accel_profile() {
-        // Test custom profile with curve
         let parsed = do_parse(
             r#"
             trackpoint {
-                accel-profile "custom"
-                accel-custom-curve {
+                accel-profile "custom" {
                     step 0.5
-                    points 0.0 0.0 0.1 0.2 0.5 0.8 1.0 1.0
+                    points 0.0 0.1 0.5 1.0
                 }
             }
             "#,
@@ -906,50 +975,23 @@ mod tests {
 
         assert_debug_snapshot!(parsed.trackpoint.accel_profile, @r#"
         Some(
-            Custom,
+            Custom(
+                AccelProfileCurve {
+                    step: 0.5,
+                    points: [
+                        0.0,
+                        0.1,
+                        0.5,
+                        1.0,
+                    ],
+                },
+            ),
         )
         "#);
-        assert_debug_snapshot!(parsed.trackpoint.accel_custom_curve, @r#"
-        Some(
-            AccelProfileCurve {
-                step: 0.5,
-                points: [
-                    0.0,
-                    0.0,
-                    0.1,
-                    0.2,
-                    0.5,
-                    0.8,
-                    1.0,
-                    1.0,
-                ],
-            },
-        )
-        "#);
-    }
-
-    #[test]
-    fn parse_custom_accel_profile_mouse() {
-        // Test custom profile on mouse
-        let parsed = do_parse(
-            r#"
-            mouse {
-                accel-profile "custom"
-                accel-custom-curve {
-                    step 1.0
-                    points 0.0 0.0 1.0 1.0
-                }
-            }
-            "#,
-        );
-
-        assert!(parsed.mouse.accel_profile == Some(AccelProfile::Custom));
-        assert!(parsed.mouse.accel_custom_curve.is_some());
     }
 
     #[test]
     fn parse_accel_profile_variants() {
-        // Test all profile types
         let parsed = do_parse(
             r#"
             mouse {
@@ -957,9 +999,6 @@ mod tests {
             }
             trackpoint {
                 accel-profile "flat"
-            }
-            touchpad {
-                accel-profile "custom"
             }
             "#,
         );
@@ -974,10 +1013,150 @@ mod tests {
             Flat,
         )
         "#);
-        assert_debug_snapshot!(parsed.touchpad.accel_profile, @r#"
-        Some(
-            Custom,
-        )
-        "#);
+    }
+
+    #[test]
+    fn parse_custom_accel_profile_requires_curve() {
+        do_parse_error(
+            r#"
+            touchpad {
+                accel-profile "custom"
+            }
+            "#,
+            "step",
+        );
+
+        do_parse_error(
+            r#"
+            touchpad {
+                accel-profile "custom" {
+                    points 0.0 1.0
+                }
+            }
+            "#,
+            "step",
+        );
+
+        do_parse_error(
+            r#"
+            touchpad {
+                accel-profile "custom" {
+                    step 0.5
+                }
+            }
+            "#,
+            "points",
+        );
+
+        do_parse_error(
+            r#"
+            touchpad {
+                accel-profile "custom" {
+                    step 0.5
+                    points
+                }
+            }
+            "#,
+            "`points` must contain at least one value",
+        );
+
+        do_parse_error(
+            r#"
+            touchpad {
+                accel-profile "custom" {
+                    step 0.0
+                    points 0.0 1.0
+                }
+            }
+            "#,
+            "`step` must be greater than zero",
+        );
+
+        do_parse_error(
+            r#"
+            touchpad {
+                accel-profile {
+                    step 0.5
+                }
+            }
+            "#,
+            "argument `accel profile` is required",
+        );
+
+        do_parse_error(
+            r#"
+            touchpad {
+                accel-profile "custom" {
+                    step 0.5
+                    step 0.5
+                    points 0.0 1.0
+                }
+            }
+            "#,
+            "duplicate node `step`",
+        );
+    }
+
+    #[test]
+    fn parse_accel_profile_rejects_children_for_builtin_profiles() {
+        do_parse_error(
+            r#"
+            mouse {
+                accel-profile "adaptive" {
+                    step 0.5
+                }
+            }
+            "#,
+            "is not allowed inside `accel-profile \"adaptive\"`",
+        );
+
+        do_parse_error(
+            r#"
+            mouse {
+                accel-profile "flat" {
+                    points 0.0 1.0
+                }
+            }
+            "#,
+            "is not allowed inside `accel-profile \"flat\"`",
+        );
+    }
+
+    #[test]
+    fn parse_accel_profile_rejects_unknown_nodes() {
+        do_parse_error(
+            r#"
+            mouse {
+                accel-profile "custom" {
+                    step 0.5
+                    points 0.0 1.0
+                    curve 1.0
+                }
+            }
+            "#,
+            "curve",
+        );
+
+        do_parse_error(
+            r#"
+            mouse {
+                accel-profile "flat"
+                accel-custom-curve {
+                    step 0.5
+                    points 0.0 1.0
+                }
+            }
+            "#,
+            "accel-custom-curve",
+        );
+
+        do_parse_error(
+            r#"
+            mouse {
+                accel-profile "bogus"
+            }
+            "#,
+            "invalid accel profile `bogus`",
+        );
     }
 }
