@@ -13,6 +13,14 @@ pub struct Shadow {
     config: niri_config::Shadow,
 }
 
+struct ShadowGeometry {
+    rect: Rectangle<f64, Logical>,
+    offset: Point<f64, Logical>,
+    box_size: Size<f64, Logical>,
+    spread: f64,
+    sigma: f64,
+}
+
 impl Shadow {
     pub fn new(config: niri_config::Shadow) -> Self {
         Self {
@@ -32,6 +40,47 @@ impl Shadow {
         }
     }
 
+    pub(super) fn bounds(
+        &self,
+        win_size: Size<f64, Logical>,
+        scale: f64,
+    ) -> Option<Rectangle<f64, Logical>> {
+        if !self.config.on {
+            return None;
+        }
+        let ShadowGeometry {
+            mut rect, offset, ..
+        } = self.geometry(win_size, scale);
+        rect.loc += offset;
+        Some(rect)
+    }
+
+    fn geometry(&self, win_size: Size<f64, Logical>, scale: f64) -> ShadowGeometry {
+        let ceil = |logical: f64| (logical * scale).ceil() / scale;
+        let sigma = self.config.softness / 2.;
+        let width = ceil(sigma * 3.);
+        let offset = self.config.offset;
+        let offset = Point::from((ceil(offset.x.0), ceil(offset.y.0)));
+        let spread = self.config.spread;
+        let spread = ceil(spread.abs()).copysign(spread);
+        let offset = offset - Point::from((spread, spread));
+        let box_size = if spread >= 0. {
+            win_size + Size::from((spread, spread)).upscale(2.)
+        } else {
+            // This is a saturating sub.
+            win_size - Size::from((-spread, -spread)).upscale(2.)
+        };
+        let size = box_size + Size::from((width, width)).upscale(2.);
+        let rect = Rectangle::new(Point::from((-width, -width)), size);
+        ShadowGeometry {
+            rect,
+            offset,
+            box_size,
+            spread,
+            sigma,
+        }
+    }
+
     pub fn update_render_elements(
         &mut self,
         win_size: Size<f64, Logical>,
@@ -48,30 +97,15 @@ impl Shadow {
         // * We do not divide anything, only add, subtract and multiply by integers.
         // * At rendering time, tile positions are rounded to physical pixels.
 
-        let width = self.config.softness;
-        // Like in CSS box-shadow.
-        let sigma = width / 2.;
-        // Adjust width to draw all necessary pixels.
-        let width = ceil(sigma * 3.);
-
-        let offset = self.config.offset;
-        let offset = Point::from((ceil(offset.x.0), ceil(offset.y.0)));
-
-        let spread = self.config.spread;
-        let spread = ceil(spread.abs()).copysign(spread);
-        let offset = offset - Point::from((spread, spread));
-
+        let ShadowGeometry {
+            rect: shader_geo,
+            offset,
+            box_size,
+            spread,
+            sigma,
+        } = self.geometry(win_size, scale);
         let win_radius = radius.fit_to(win_size.w as f32, win_size.h as f32);
-
-        let box_size = if spread >= 0. {
-            win_size + Size::from((spread, spread)).upscale(2.)
-        } else {
-            // This is a saturating sub.
-            win_size - Size::from((-spread, -spread)).upscale(2.)
-        };
         let radius = win_radius.expanded_by(spread as f32);
-
-        let shader_size = box_size + Size::from((width, width)).upscale(2.);
 
         let color = if is_active {
             self.config.color
@@ -81,8 +115,6 @@ impl Shadow {
                 .inactive_color
                 .unwrap_or(self.config.color * 0.75)
         };
-
-        let shader_geo = Rectangle::new(Point::from((-width, -width)), shader_size);
 
         // This is actually offset relative to shader_geo, this is handled below.
         let window_geo = Rectangle::new(Point::from((0., 0.)), win_size);
