@@ -855,6 +855,16 @@ impl Tty {
             // node registered w/ the GPU manager. Prefer it over the primary render node.
 
             let render_node = render_node.unwrap_or(self.primary_render_node);
+
+            if uses_software_renderer && render_node != self.primary_render_node {
+                debug!(
+                    "software renderer is registered as {render_node} rather than {}; \
+                     using {render_node} as the primary render node",
+                    self.primary_render_node
+                );
+                self.primary_render_node = render_node;
+            }
+
             debug!("initializing the primary renderer");
             self.primary_renderer_is_software = uses_software_renderer;
 
