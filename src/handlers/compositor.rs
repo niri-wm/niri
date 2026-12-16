@@ -383,6 +383,9 @@ impl CompositorHandler for State {
                 .window_mru_ui
                 .update_window(&self.niri.layout, mapped.id());
             self.niri.layout.update_window(&window, None);
+            if is_mapped(surface) {
+                self.niri.layout.clear_unmap_snapshot(&window);
+            }
             if let Some(output) = output {
                 self.niri.queue_redraw(&output);
                 self.niri.queue_redraw_mru_output();
