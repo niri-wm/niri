@@ -62,6 +62,16 @@ animations {
     recent-windows-close {
         spring damping-ratio=1.0 stiffness=800 epsilon=0.001
     }
+
+    lock-screen-open {
+        duration-ms 200
+        curve "ease-out-quad"
+    }
+
+    lock-screen-close {
+        duration-ms 200
+        curve "ease-out-quad"
+    }
 }
 ```
 
@@ -436,6 +446,38 @@ The close fade-out animation of the recent windows switcher.
 animations {
     recent-windows-close {
         spring damping-ratio=1.0 stiffness=800 epsilon=0.001
+    }
+}
+```
+
+#### `lock-screen-open`
+
+<sup>Since: next release</sup>
+
+Crossfade from the last unlocked frame to the lock screen when locking.
+Disabled by default.
+
+```kdl
+animations {
+    lock-screen-open {
+        duration-ms 200
+        curve "ease-out-quad"
+    }
+}
+```
+
+#### `lock-screen-close`
+
+<sup>Since: next release</sup>
+
+Crossfade from the last lock screen frame back to the desktop when unlocking.
+Disabled by default.
+
+```kdl
+animations {
+    lock-screen-close {
+        duration-ms 200
+        curve "ease-out-quad"
     }
 }
 ```

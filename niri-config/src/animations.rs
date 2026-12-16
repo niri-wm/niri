@@ -24,6 +24,8 @@ pub struct Animations {
     pub screenshot_ui_open: ScreenshotUiOpenAnim,
     pub overview_open_close: OverviewOpenCloseAnim,
     pub recent_windows_close: RecentWindowsCloseAnim,
+    pub lock_screen_open: LockScreenAnim,
+    pub lock_screen_close: LockScreenAnim,
 }
 
 impl Default for Animations {
@@ -42,6 +44,8 @@ impl Default for Animations {
             screenshot_ui_open: Default::default(),
             overview_open_close: Default::default(),
             recent_windows_close: Default::default(),
+            lock_screen_open: Default::default(),
+            lock_screen_close: Default::default(),
         }
     }
 }
@@ -76,6 +80,10 @@ pub struct AnimationsPart {
     pub overview_open_close: Option<OverviewOpenCloseAnim>,
     #[knuffel(child)]
     pub recent_windows_close: Option<RecentWindowsCloseAnim>,
+    #[knuffel(child)]
+    pub lock_screen_open: Option<LockScreenAnim>,
+    #[knuffel(child)]
+    pub lock_screen_close: Option<LockScreenAnim>,
 }
 
 impl MergeWith<AnimationsPart> for Animations {
@@ -102,6 +110,8 @@ impl MergeWith<AnimationsPart> for Animations {
             screenshot_ui_open,
             overview_open_close,
             recent_windows_close,
+            lock_screen_open,
+            lock_screen_close,
         );
     }
 }
@@ -582,6 +592,36 @@ where
 }
 
 impl<S> knuffel::Decode<S> for RecentWindowsCloseAnim
+where
+    S: knuffel::traits::ErrorSpan,
+{
+    fn decode_node(
+        node: &knuffel::ast::SpannedNode<S>,
+        ctx: &mut knuffel::decode::Context<S>,
+    ) -> Result<Self, DecodeError<S>> {
+        let default = Self::default().0;
+        Ok(Self(Animation::decode_node(node, ctx, default, |_, _| {
+            Ok(false)
+        })?))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LockScreenAnim(pub Animation);
+
+impl Default for LockScreenAnim {
+    fn default() -> Self {
+        Self(Animation {
+            off: true,
+            kind: Kind::Easing(EasingParams {
+                duration_ms: 200,
+                curve: Curve::EaseOutQuad,
+            }),
+        })
+    }
+}
+
+impl<S> knuffel::Decode<S> for LockScreenAnim
 where
     S: knuffel::traits::ErrorSpan,
 {
