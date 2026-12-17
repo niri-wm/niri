@@ -903,6 +903,13 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn remove_output(&mut self, output: &Output) {
+        // Put the detached tile back before migrating its workspace off this output.
+        if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
+            if &move_.output == output {
+                self.interactive_move_end(&move_.tile.window().id().clone());
+            }
+        }
+
         self.monitor_set = match mem::take(&mut self.monitor_set) {
             MonitorSet::Normal {
                 mut monitors,
