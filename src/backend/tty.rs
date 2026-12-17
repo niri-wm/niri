@@ -332,6 +332,25 @@ impl GpuPowerState {
         }
     }
 
+    // Keep the original deadline across hotplug notifications that leave the GPU idle.
+    fn update_suspend_timer<'l, D>(
+        &mut self,
+        event_loop: &LoopHandle<'l, D>,
+        idle: bool,
+        suspend: impl FnMut(Instant, &mut (), &mut D) -> TimeoutAction + 'l,
+    ) -> Result<bool, smithay::reexports::calloop::InsertError<Timer>> {
+        if !idle {
+            if let Some(token) = self.suspend_timer.take() {
+                event_loop.remove(token);
+            }
+        } else if self.suspend_timer.is_none() {
+            let timer = Timer::from_duration(Duration::from_secs(SUSPEND_TIMEOUT_SECS));
+            self.suspend_timer = Some(event_loop.insert_source(timer, suspend)?);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn cancel_wakeup_worker(&mut self) {
         self.resume_attempts = 0;
         *self.wakeup_state.lock().unwrap_or_else(|e| e.into_inner()) = WakeupState::Cancelled;
@@ -1327,7 +1346,7 @@ impl Tty {
 
         if let Some(result) = status {
             if let Ok(_wake_fd) = result {
-                debug!("GPU {node:?} is back, adding device");
+                debug!("GPU {node:?} wakeup worker finished, adding device");
                 match self.device_added(node.dev_id(), path, niri, true) {
                     Ok(()) => self.remove_pending_device_init(niri, &node),
                     Err(err) => {
@@ -1392,7 +1411,7 @@ impl Tty {
 
         if let Some(result) = status {
             if let Ok(_wake_fd) = result {
-                debug!("GPU {key:?} is back, resuming");
+                debug!("GPU {key:?} wakeup worker finished, resuming");
                 let nodes = self
                     .devices
                     .iter()
@@ -2314,28 +2333,13 @@ impl Tty {
                 .unwrap_or(false)
             && can_suspend_gpu(self, node);
 
-        if !should_suspend {
-            if let Some(power) = self.gpu_power.get_mut(&key) {
-                if let Some(token) = power.suspend_timer.take() {
-                    niri.event_loop.remove(token);
-                }
-            }
+        let Some(power) = self.gpu_power.get_mut(&key) else {
             return;
-        }
+        };
 
-        if self
-            .gpu_power
-            .get(&key)
-            .and_then(|power| power.suspend_timer.as_ref())
-            .is_some()
-        {
-            return;
-        }
-
-        debug!("secondary GPU {node:?} idle, suspending in {SUSPEND_TIMEOUT_SECS}s");
-
-        let token = match niri.event_loop.insert_source(
-            Timer::from_duration(std::time::Duration::from_secs(SUSPEND_TIMEOUT_SECS)),
+        match power.update_suspend_timer(
+            &niri.event_loop,
+            should_suspend,
             move |_, _, state| {
                 let Some(tty) = state.backend.tty_checked() else {
                     return TimeoutAction::Drop;
@@ -2392,15 +2396,11 @@ impl Tty {
                 TimeoutAction::Drop
             },
         ) {
-            Ok(token) => token,
-            Err(err) => {
-                error!("couldn't set suspend timer for GPU {node:?}: {err:?}");
-                return;
+            Ok(true) => {
+                debug!("secondary GPU {node:?} idle, suspending in {SUSPEND_TIMEOUT_SECS}s");
             }
-        };
-
-        if let Some(power) = self.gpu_power.get_mut(&key) {
-            power.suspend_timer = Some(token);
+            Ok(false) => (),
+            Err(err) => error!("couldn't set suspend timer for GPU {node:?}: {err:?}"),
         }
     }
 
@@ -2431,7 +2431,8 @@ impl Tty {
         retry_failed: bool,
     ) -> Result<(), ()> {
         let key = self.gpu_power_key(node);
-        if let Some(power) = self.gpu_power.get_mut(&key) {
+        // A rescan alone isn't activity. Reconcile the timer after applying the outputs.
+        if let Some(power) = self.gpu_power.get(&key) {
             if power.state != PowerState::Active {
                 if power
                     .state
@@ -2440,9 +2441,6 @@ impl Tty {
                     self.start_gpu_wakeup(niri, node, false)?;
                 }
                 return Err(());
-            }
-            if let Some(token) = power.suspend_timer.take() {
-                niri.event_loop.remove(token);
             }
         }
 
@@ -2849,37 +2847,33 @@ impl Tty {
         Ok(Some(render_node))
     }
 
-    fn ensure_secondary_renderer(&mut self, node: DrmNode) {
+    fn ensure_secondary_renderer(&mut self, node: DrmNode) -> anyhow::Result<()> {
         let Some(device) = self.devices.get(&node) else {
-            return;
+            return Ok(());
         };
         // If a display-only device is already using the primary allocator, keep all its
         // surfaces on the same renderer until those surfaces are gone.
         if node == self.primary_node || device.render_node.is_some() || !device.surfaces.is_empty()
         {
-            return;
+            return Ok(());
         }
 
         let gbm = device.gbm.clone();
-        match self.register_renderer(node, &gbm) {
-            Ok(Some(render_node)) => {
-                if let Err(err) = self.gpu_manager.single_renderer(&render_node).map(drop) {
-                    // The KMS device may still work with the primary renderer.
-                    debug!("failed to create renderer for {node:?}: {err:?}");
-                    if self
-                        .devices
-                        .values()
-                        .all(|device| device.render_node != Some(render_node))
-                    {
-                        self.gpu_manager.as_mut().remove_node(&render_node);
-                    }
-                } else {
-                    self.devices.get_mut(&node).unwrap().render_node = Some(render_node);
-                }
+        let Some(render_node) = self.register_renderer(node, &gbm)? else {
+            return Ok(());
+        };
+        if let Err(err) = self.gpu_manager.single_renderer(&render_node).map(drop) {
+            if self
+                .devices
+                .values()
+                .all(|device| device.render_node != Some(render_node))
+            {
+                self.gpu_manager.as_mut().remove_node(&render_node);
             }
-            Ok(None) => {}
-            Err(err) => debug!("failed to initialize renderer for {node:?}: {err:?}"),
+            return Err(err).context("error creating secondary renderer");
         }
+        self.devices.get_mut(&node).unwrap().render_node = Some(render_node);
+        Ok(())
     }
 
     fn release_idle_renderers(&mut self, key: DrmNode) {
@@ -2993,7 +2987,11 @@ impl Tty {
 
         debug!("picking mode: {mode:?}");
 
-        self.ensure_secondary_renderer(node);
+        // A display-only device can still work with buffers from the primary GPU.
+        let renderer_error = self.ensure_secondary_renderer(node).err();
+        if let Some(err) = &renderer_error {
+            debug!("failed to initialize renderer for {node}: {err:?}");
+        }
         let allocator_gbm = {
             let device = self.devices.get(&node).context("missing device")?;
             if device.render_node.is_some() {
@@ -3213,7 +3211,13 @@ impl Tty {
                     device.drm.cursor_size(),
                     Some(device.gbm.clone()),
                 )
-                .context("error creating DRM compositor")?
+                .with_context(|| match renderer_error {
+                    Some(err) => format!(
+                        "error creating DRM compositor with primary GPU buffers after \
+                         secondary renderer initialization failed: {err:#}"
+                    ),
+                    None => String::from("error creating DRM compositor"),
+                })?
             }
         };
 
@@ -4378,7 +4382,7 @@ impl Tty {
 
         let mut failed_resume_nodes = HashSet::new();
 
-        for (node, connector, crtc, _name) in to_connect {
+        for (node, connector, crtc, name) in to_connect {
             if failed_resume_nodes.contains(&node) {
                 continue;
             }
@@ -4389,7 +4393,7 @@ impl Tty {
             }
 
             if let Err(err) = self.connector_connected(niri, node, connector, crtc) {
-                warn!("error connecting connector: {err:?}");
+                warn!("error connecting {} on {node}: {err:?}", name.connector);
             }
         }
 
@@ -4403,15 +4407,15 @@ impl Tty {
                     .gpu_power
                     .get(&key)
                     .is_some_and(|p| p.disable_suspend_due_to_nvidia_vram);
-            if keep_active {
-                if !failed_resume_nodes.contains(&node)
-                    && self.resume_device(niri, node, retry_failed).is_ok()
-                {
-                    self.ensure_secondary_renderer(node);
+            if keep_active
+                && !failed_resume_nodes.contains(&node)
+                && self.resume_device(niri, node, retry_failed).is_ok()
+            {
+                if let Err(err) = self.ensure_secondary_renderer(node) {
+                    debug!("failed to initialize renderer for {node}: {err:?}");
                 }
-            } else {
-                self.check_suspend_device(niri, node);
             }
+            self.check_suspend_device(niri, node);
         }
     }
 
@@ -5844,6 +5848,34 @@ mod tests {
         fixture.device = None;
         event_loop.dispatch(Duration::ZERO, &mut fixture).unwrap();
         assert_eq!(fixture.scans, [Some(first)]);
+    }
+
+    #[test]
+    fn idle_rescan_preserves_the_deadline_and_activity_cancels_it() {
+        let mut event_loop = smithay::reexports::calloop::EventLoop::<usize>::try_new().unwrap();
+        let handle = event_loop.handle();
+        let mut power = GpuPowerState::new(false);
+        let suspend = |_, _: &mut (), count: &mut usize| {
+            *count += 1;
+            TimeoutAction::Drop
+        };
+        let mut fired = 0;
+
+        // Model a hotplug just before the existing timer is dispatched.
+        let timer = handle.insert_source(Timer::immediate(), suspend).unwrap();
+        power.suspend_timer = Some(timer);
+        assert!(!power.update_suspend_timer(&handle, true, suspend).unwrap());
+        assert_eq!(power.suspend_timer, Some(timer));
+        event_loop.dispatch(Duration::ZERO, &mut fired).unwrap();
+        assert_eq!(fired, 1);
+
+        power.suspend_timer = Some(handle.insert_source(Timer::immediate(), suspend).unwrap());
+        assert!(!power.update_suspend_timer(&handle, false, suspend).unwrap());
+        assert!(power.suspend_timer.is_none());
+        event_loop.dispatch(Duration::ZERO, &mut fired).unwrap();
+        assert_eq!(fired, 1);
+        assert!(power.update_suspend_timer(&handle, true, suspend).unwrap());
+        assert!(power.suspend_timer.is_some());
     }
 
     #[test]
