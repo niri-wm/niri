@@ -37,13 +37,13 @@ tracy-client = { version = "0.18.5", default-features = false }
 [workspace.dependencies.smithay]
 # version = "0.4.1"
 git = "https://github.com/Smithay/smithay.git"
-rev = "2bfaac35071c939d093102ccb4edec072c55fe5b"
+rev = "82b88fd40dfe0c15bf2823d20964082911909d1c"
 default-features = false
 
 [workspace.dependencies.smithay-drm-extras]
 # version = "0.1.0"
 git = "https://github.com/Smithay/smithay.git"
-rev = "2bfaac35071c939d093102ccb4edec072c55fe5b"
+rev = "82b88fd40dfe0c15bf2823d20964082911909d1c"
 # path = "../smithay/smithay-drm-extras"
 
 [package]
@@ -79,7 +79,7 @@ drm-ffi = "0.9.1"
 fastrand = "2.5.0"
 futures-util = { version = "0.3", default-features = false, features = ["std", "io"] }
 git-version = "0.3.9"
-glam = "0.33"
+glam = "0.34"
 input = { version = "0.10.0", features = ["libinput_1_21"] }
 keyframe = { version = "1.1.1", default-features = false }
 libc = "0.2.189"
