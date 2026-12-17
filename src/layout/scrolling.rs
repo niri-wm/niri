@@ -4675,8 +4675,7 @@ impl<W: LayoutElement> Column<W> {
         let spans_output =
             |area: Rectangle<f64, Logical>| area.loc.x == 0. && area.size.w == self.view_size.w;
         let flush = matches!(width, ColumnWidth::Proportion(1.))
-            && self.tiles.len() == 1
-            && !is_tabbed
+            && extra_size.w == 0.
             && self.options.layout.gaps == 0.
             && spans_output(self.parent_area)
             && spans_output(self.working_area);
@@ -4684,7 +4683,10 @@ impl<W: LayoutElement> Column<W> {
         let mut width = f64::max(f64::min(width, max_width), min_width);
         if flush
             && width == self.view_size.w
-            && self.tiles[0].window_width_for_tile_width(width) == width
+            && self
+                .tiles
+                .iter()
+                .all(|tile| tile.window_width_for_tile_width(width) == width)
         {
             let output_px = (width * self.scale).round();
             let rounded = width.round();

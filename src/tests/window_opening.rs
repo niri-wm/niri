@@ -78,7 +78,7 @@ fn check_full_width_column_fills_output(size: (u16, u16), scale: f64, plausible_
     window.ack_last_and_commit();
     f.double_roundtrip(id);
 
-    let assert_edges_filled = |f: &mut Fixture, phase: &str| {
+    let assert_edges_filled = |f: &mut Fixture, phase: &str, rows: &[(usize, [u8; 4])]| {
         let state = f.niri_state();
         state.niri.update_render_elements(Some(&output));
         let pixels = state
@@ -103,14 +103,17 @@ fn check_full_width_column_fills_output(size: (u16, u16), scale: f64, plausible_
             .unwrap();
 
         let pitch = usize::from(size.0) * 4;
-        let y = usize::from(size.1) / 2;
-        let row = &pixels[y * pitch..(y + 1) * pitch];
-        assert_eq!(&row[..4], &[255, 0, 0, 255], "{phase} left edge");
-        assert_eq!(&row[pitch - 4..], &[255, 0, 0, 255], "{phase} right edge");
+        for &(y, color) in rows {
+            let row = &pixels[y * pitch..(y + 1) * pitch];
+            assert_eq!(&row[..4], &color, "{phase} left edge at {y}");
+            assert_eq!(&row[pitch - 4..], &color, "{phase} right edge at {y}");
+        }
     };
 
+    let output_height = usize::from(size.1);
+    let red = [255, 0, 0, 255];
     f.niri_complete_animations();
-    assert_edges_filled(&mut f, "initial");
+    assert_edges_filled(&mut f, "initial", &[(output_height / 2, red)]);
 
     let other = f.client(id).create_window();
     let other_surface = other.surface.clone();
@@ -118,7 +121,10 @@ fn check_full_width_column_fills_output(size: (u16, u16), scale: f64, plausible_
     f.roundtrip(id);
 
     let other = f.client(id).window(&other_surface);
-    other.attach_new_buffer();
+    let green = other
+        .spbm
+        .create_u32_rgba_buffer(0, u32::MAX, 0, u32::MAX, &other.qh, ());
+    other.surface.attach(Some(&green), 0, 0);
     let (width, height) = other.recent_configures().last().unwrap().size;
     other.set_size(width.try_into().unwrap(), height.try_into().unwrap());
     other.ack_last_and_commit();
@@ -146,7 +152,37 @@ fn check_full_width_column_fills_output(size: (u16, u16), scale: f64, plausible_
         .states
         .contains(&xdg_toplevel::State::Activated));
 
-    assert_edges_filled(&mut f, "after focus");
+    assert_edges_filled(&mut f, "after focus", &[(output_height / 2, red)]);
+
+    let apply_sizes = |f: &mut Fixture| {
+        f.double_roundtrip(id);
+        for surface in [&surface, &other_surface] {
+            let window = f.client(id).window(surface);
+            let (width, height) = window.recent_configures().last().unwrap().size;
+            window.set_size(width.try_into().unwrap(), height.try_into().unwrap());
+            window.ack_last_and_commit();
+        }
+        f.double_roundtrip(id);
+        f.niri_complete_animations();
+    };
+
+    // Acknowledge the focus changes so the client can receive the next resize.
+    apply_sizes(&mut f);
+    f.niri().layout.consume_into_column();
+    apply_sizes(&mut f);
+    let green = [0, 255, 0, 255];
+    assert_edges_filled(
+        &mut f,
+        "stacked",
+        &[(output_height / 4, red), (output_height * 3 / 4, green)],
+    );
+
+    f.niri().layout.toggle_column_tabbed_display();
+    apply_sizes(&mut f);
+    assert_edges_filled(&mut f, "first tab", &[(output_height / 2, red)]);
+    f.niri().layout.focus_window_bottom();
+    f.niri_complete_animations();
+    assert_edges_filled(&mut f, "second tab", &[(output_height / 2, green)]);
 }
 
 #[test]
