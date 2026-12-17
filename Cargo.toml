@@ -125,6 +125,11 @@ features = [
     "wayland_frontend",
 ]
 
+[patch.crates-io]
+# Support libdisplay-info v0.4.
+# FIXME: remove this once v0.4 support is upstreamed.
+libdisplay-info = { git = "https://github.com/PolyMeilex/libdisplay-info-rs", rev = "a2890463af474e4ec3f0037d54d53caba2b9f38b" }
+
 [dev-dependencies]
 approx = "0.5.1"
 calloop-wayland-source = "0.4.1"

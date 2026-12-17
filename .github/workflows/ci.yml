@@ -275,7 +275,6 @@ jobs:
 
             # Clear stale patched crates
             rm -rf "$CARGO_HOME"/registry/src/index.crates.io-*/pipewire-sys-0.10.1
-            rm -rf "$CARGO_HOME"/registry/src/index.crates.io-*/libdisplay-info-sys-0.3.0
 
             cargo fetch
 
@@ -303,11 +302,6 @@ jobs:
             +pub use bindings::pipewire_init as pw_init;
             +#[cfg(target_os = "freebsd")]
             +pub use bindings::pipewire_deinit as pw_deinit;
-            --- libdisplay-info-sys-0.3.0/Cargo.toml
-            +++ libdisplay-info-sys-0.3.0/Cargo.toml
-            @@ -45 +45 @@
-            -version = ">= 0.1.0, < 0.4.0"
-            +version = ">= 0.1.0"
             PATCH
             )
 
