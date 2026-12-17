@@ -2775,7 +2775,8 @@ impl Niri {
         let mutter_x11_interop_state =
             MutterX11InteropManagerState::new::<State, _>(&display_handle, move |_| true);
 
-        let xx_hotkey_state = XxHotkeyManagerState::new::<State, _>(&display_handle, move |_| true);
+        let xx_hotkey_state =
+            XxHotkeyManagerState::new::<State, _>(&display_handle, client_is_unrestricted);
 
         #[cfg(test)]
         let single_pixel_buffer_state = SinglePixelBufferState::new::<State>(&display_handle);

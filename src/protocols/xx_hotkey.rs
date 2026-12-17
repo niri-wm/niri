@@ -247,7 +247,10 @@ where
                 }
 
                 let Some(modifiers) = parse_modifiers(modifiers.into()) else {
-                    resource.post_error(xx_hotkey_v1::Error::InvalidTrigger, "invalid trigger modifiers");
+                    resource.post_error(
+                        xx_hotkey_v1::Error::InvalidTrigger,
+                        "invalid trigger modifiers",
+                    );
                     return;
                 };
 
@@ -258,7 +261,10 @@ where
             }
             xx_hotkey_v1::Request::SetButtonTrigger { button, modifiers } => {
                 let Some(modifiers) = parse_modifiers(modifiers.into()) else {
-                    resource.post_error(xx_hotkey_v1::Error::InvalidTrigger, "invalid trigger modifiers");
+                    resource.post_error(
+                        xx_hotkey_v1::Error::InvalidTrigger,
+                        "invalid trigger modifiers",
+                    );
                     return;
                 };
 
@@ -355,7 +361,7 @@ fn is_tap(key: Key) -> bool {
     key.trigger.is_modifier()
 }
 
-// The policy suggested by the protocol.
+// The policy suggested by the protocol, except that every mouse button needs a modifier.
 fn check_key(key: Key) -> Result<Key, &'static str> {
     if is_tap(key) {
         return Ok(key);
@@ -383,12 +389,13 @@ fn check_key(key: Key) -> Result<Key, &'static str> {
         Trigger::Keysym(keysym)
             if (keysyms::KEY_dead_grave..=keysyms::KEY_dead_longsolidusoverlay)
                 .contains(&keysym.raw())
+                || keysym == Keysym::Multi_key
                 || keysym.key_char().is_some() =>
         {
             Err("Ctrl, Alt or Super is required for keys that produce text")
         }
-        Trigger::Keysym(_) | Trigger::MouseBack | Trigger::MouseForward => Ok(key),
-        _ => Err("Ctrl, Alt or Super is required for the left, right and middle mouse buttons"),
+        Trigger::Keysym(_) => Ok(key),
+        _ => Err("Ctrl, Alt or Super is required for mouse buttons"),
     }
 }
 
@@ -461,14 +468,16 @@ mod tests {
         assert!(check_key(key(keysyms::KEY_k, Modifiers::SHIFT)).is_err());
         assert!(check_key(key(keysyms::KEY_Return, Modifiers::empty())).is_err());
         assert!(check_key(key(keysyms::KEY_dead_grave, Modifiers::empty())).is_err());
+        assert!(check_key(key(keysyms::KEY_Multi_key, Modifiers::empty())).is_err());
         assert!(check_key(key(keysyms::KEY_Super_L, Modifiers::empty())).is_ok());
         assert!(check_key(key(keysyms::KEY_Shift_L, Modifiers::CTRL)).is_ok());
         assert!(check_key(key(keysyms::KEY_ISO_Level3_Shift, Modifiers::empty())).is_ok());
         assert!(check_key(key(keysyms::KEY_Caps_Lock, Modifiers::empty())).is_err());
         assert!(check_key(key(keysyms::KEY_ISO_Next_Group, Modifiers::SHIFT)).is_err());
 
-        assert!(check_key(button(Trigger::MouseBack, Modifiers::empty())).is_ok());
         assert!(check_key(button(Trigger::MouseLeft, Modifiers::SUPER)).is_ok());
+        assert!(check_key(button(Trigger::MouseBack, Modifiers::ALT)).is_ok());
+        assert!(check_key(button(Trigger::MouseBack, Modifiers::empty())).is_err());
         assert!(check_key(button(Trigger::MouseLeft, Modifiers::empty())).is_err());
         assert!(check_key(button(Trigger::MouseRight, Modifiers::SHIFT)).is_err());
     }
