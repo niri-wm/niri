@@ -1552,6 +1552,43 @@ fn floating_drag_draws_client_margin_across_output_seam() {
 }
 
 #[test]
+fn floating_drag_survives_removal_of_its_output() {
+    for remove_last in [false, true] {
+        let (mut f, client, surface) = set_up();
+        let left = f.niri_output(1);
+        let right = f.niri_output(2);
+        f.niri().layout.toggle_window_floating(None);
+        drag_floating_window(&mut f, &left, (1890., 220.).into());
+        if remove_last {
+            f.niri().remove_output(&right);
+            assert!(f.niri().layout.interactive_move_is_moving());
+        }
+
+        f.niri().remove_output(&left);
+        let window = f.client(client).window(&surface);
+        window.attach_new_buffer();
+        window.ack_last_and_commit();
+        f.double_roundtrip(client);
+
+        let layout = &f.niri().layout;
+        assert!(!layout.interactive_move_is_moving());
+        assert_eq!(layout.windows().count(), 1);
+        let owner = layout.windows().next().unwrap().0;
+        assert_eq!(
+            owner.map(|mon| mon.output()),
+            (!remove_last).then_some(&right)
+        );
+
+        if remove_last {
+            f.add_output(3, (1280, 720));
+            f.double_roundtrip(client);
+            assert_eq!(f.niri().layout.windows().count(), 1);
+            assert!(f.niri().layout.windows().next().unwrap().0.is_some());
+        }
+    }
+}
+
+#[test]
 fn floating_drag_redraws_the_other_output_when_window_shrinks() {
     let (mut f, client, surface) = set_up();
     let left = f.niri_output(1);

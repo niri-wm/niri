@@ -5652,9 +5652,6 @@ impl Niri {
         // FIXME: potentially tweak the compare function. The default one currently always prefers a
         // higher refresh-rate output, which is not always desirable (i.e. with a very small
         // overlap).
-        //
-        // While we only have cursors and DnD icons crossing output boundaries though, it doesn't
-        // matter all that much.
         if let CursorImageStatus::Surface(surface) = &self.cursor_manager.cursor_image() {
             with_surface_tree_downward(
                 surface,
