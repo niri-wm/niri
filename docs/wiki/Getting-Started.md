@@ -235,6 +235,9 @@ This defaults to `/usr/bin/niri`.
 | `resources/niri-shutdown.target` (systemd) | `/etc/systemd/user/` |
 | `resources/dinit/niri` (dinit) | `/etc/dinit.d/user/` |
 | `resources/dinit/niri.target` (dinit) | `/etc/dinit.d/user/` |
+| `resources/rs.bxt.niri.desktop` | `/usr/local/share/applications/` |
+| `resources/niri.png` | `/usr/local/share/icons/hicolor/256x256/apps/` |
+| `resources/niri.svg` | `/usr/local/share/icons/hicolor/scalable/apps/` |
 
 [Alacritty]: https://github.com/alacritty/alacritty
 [fuzzel]: https://codeberg.org/dnkl/fuzzel

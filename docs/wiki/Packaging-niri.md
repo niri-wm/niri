@@ -25,6 +25,9 @@ To do that, put files into the correct directories according to this table.
 | `resources/niri-shutdown.target` (systemd) | `/usr/lib/systemd/user/` |
 | `resources/dinit/niri` (dinit) | `/usr/lib/dinit.d/user/` |
 | `resources/dinit/niri.target` (dinit) | `/usr/lib/dinit.d/user/` |
+| `resources/rs.bxt.niri.desktop` | `/usr/share/applications/` |
+| `resources/niri.png` | `/usr/share/icons/hicolor/256x256/apps/` |
+| `resources/niri.svg` | `/usr/share/icons/hicolor/scalable/apps/` |
 
 Doing this will make niri appear in GDM and other display managers.
 
