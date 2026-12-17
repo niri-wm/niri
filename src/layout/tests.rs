@@ -4779,6 +4779,53 @@ fn fractional_scale_zero_gaps() {
 }
 
 #[test]
+fn fractional_scale_tabbed_column_respects_horizontal_insets() {
+    for (position, right, expected_width) in [
+        (TabIndicatorPosition::Left, 0., 974),
+        (TabIndicatorPosition::Top, 10., 974),
+        (TabIndicatorPosition::Top, 0., 985),
+    ] {
+        let layout = check_ops([
+            Op::AddScaledOutput {
+                id: 1,
+                scale: 1.3,
+                layout_config: Some(Box::new(niri_config::LayoutPart {
+                    gaps: Some(FloatOrInt(0.)),
+                    struts: Some(Struts {
+                        right: FloatOrInt(right),
+                        ..Default::default()
+                    }),
+                    tab_indicator: Some(niri_config::TabIndicatorPart {
+                        place_within_column: Some(Flag(true)),
+                        position: Some(position),
+                        width: Some(FloatOrInt(10.)),
+                        gap: Some(FloatOrInt(0.)),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })),
+            },
+            Op::AddWindow {
+                params: TestWindowParams::new(1),
+            },
+            Op::AddWindow {
+                params: TestWindowParams::new(2),
+            },
+            Op::ConsumeOrExpelWindowLeft { id: None },
+            Op::SetColumnDisplay(ColumnDisplay::Tabbed),
+            Op::SetColumnWidth(SizeChange::SetProportion(100.)),
+            Op::CompleteAnimations,
+        ]);
+
+        let ws = layout.active_workspace().unwrap();
+        assert_eq!(ws.windows().count(), 2);
+        for win in ws.windows() {
+            assert_eq!(win.requested_size().unwrap().w, expected_width);
+        }
+    }
+}
+
+#[test]
 fn fractional_scale_multi_column_within_working_area_no_scroll() {
     let ops = [
         Op::AddScaledOutput {
