@@ -4758,9 +4758,9 @@ impl Niri {
 
         for win in windows {
             self.layout.update_window(&win, None);
-            win.toplevel()
-                .expect("no X11 support")
-                .send_pending_configure();
+            let toplevel = win.toplevel().expect("no X11 support");
+            toplevel.send_pending_configure();
+            self.queue_redraw_for_drag(toplevel.wl_surface());
         }
         for output in outputs {
             self.queue_redraw(&output);
