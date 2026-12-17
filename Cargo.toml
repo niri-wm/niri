@@ -186,6 +186,9 @@ assets = [
     { source = "resources/niri-portals.conf", dest = "/usr/share/xdg-desktop-portal/", mode = "644" },
     { source = "resources/niri.service", dest = "/usr/lib/systemd/user/", mode = "644" },
     { source = "resources/niri-shutdown.target", dest = "/usr/lib/systemd/user/", mode = "644" },
+    { source = "resources/rs.bxt.niri.desktop", dest = "/usr/share/applications/rs.bxt.niri.desktop", mode = "644" },
+    { source = "resources/niri.png", dest = "/usr/share/icons/hicolor/256x256/apps/niri.png", mode = "644" },
+    { source = "resources/niri.svg", dest = "/usr/share/icons/hicolor/scalable/apps/niri.svg", mode = "644" },
 ]
 [package.metadata.generate-rpm.requires]
 alacritty = "*"
@@ -200,4 +203,7 @@ assets = [
     ["resources/niri-portals.conf", "/usr/share/xdg-desktop-portal/", "644"],
     ["resources/niri.service", "/usr/lib/systemd/user/", "644"],
     ["resources/niri-shutdown.target", "/usr/lib/systemd/user/", "644"],
+    ["resources/rs.bxt.niri.desktop", "usr/share/applications/rs.bxt.niri.desktop", "644"],
+    ["resources/niri.png", "usr/share/icons/hicolor/256x256/apps/niri.png", "644"],
+    ["resources/niri.svg", "usr/share/icons/hicolor/scalable/apps/niri.svg", "644"],
 ]
