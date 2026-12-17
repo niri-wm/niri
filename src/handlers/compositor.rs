@@ -383,9 +383,14 @@ impl CompositorHandler for State {
                 .window_mru_ui
                 .update_window(&self.niri.layout, mapped.id());
             self.niri.layout.update_window(&window, None);
+
+            // We may have an unmap snapshot stored if a toplevel destroyed a subsurface before.
+            // A mapped desync subsurface commit indicates that the toplevel is not unmapping yet.
+            // Clear the unmap snapshot to release the wl_buffers stored in it.
             if is_mapped(surface) {
                 self.niri.layout.clear_unmap_snapshot(&window);
             }
+
             if let Some(output) = output {
                 self.niri.queue_redraw(&output);
                 self.niri.queue_redraw_mru_output();
