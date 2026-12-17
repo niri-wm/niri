@@ -3153,6 +3153,7 @@ impl State {
         // to avoid being rounded to zero. For more intuition:
         // https://gitlab.freedesktop.org/wlroots/wlroots/-/blob/695432f2e8ea368ce4234f7474317b680be98a3d/util/box.c#L15-51
         let edge_offset = 1. / 256.;
+
         if let Some((output, horizontal)) = spatial_grab.flatten() {
             let loc = output.current_location().to_f64();
             let size = output_size(&output).to_i32_floor();
@@ -3165,13 +3166,13 @@ impl State {
             }
         }
 
-        if let Some(clip_output) = self.niri.global_space.output_under(new_pos).next().or(
+        if let Some(clip_output) = self.niri.global_space.output_under(new_pos).next().or_else(
             // We ended up outside the outputs and need to clip the movement to the output
             // it was on before the cursor movement.
-            self.niri.global_space.output_under(pos).next(),
+            || self.niri.global_space.output_under(pos).next(),
         ) {
             let loc = clip_output.current_location().to_f64();
-            let size = output_size(&clip_output).to_i32_floor::<f64>();
+            let size = output_size(clip_output).to_i32_floor::<f64>();
             new_pos.x = new_pos.x.clamp(loc.x, loc.x + size.w - edge_offset);
             new_pos.y = new_pos.y.clamp(loc.y, loc.y + size.h - edge_offset);
         } else {
