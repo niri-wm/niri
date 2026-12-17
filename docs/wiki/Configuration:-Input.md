@@ -68,6 +68,10 @@ input {
         // natural-scroll
         // accel-speed 0.2
         // accel-profile "flat"
+        // accel-profile "custom" {
+        //     step 0.5
+        //     points 0.0 0.1 0.5 1.0
+        // }
         // scroll-method "on-button-down"
         // scroll-button 273
         // scroll-button-lock
@@ -238,7 +242,7 @@ A few settings are common between `touchpad`, `mouse`, `trackpoint`, and `trackb
 
 - `natural-scroll`: if set, inverts the scrolling direction.
 - `accel-speed`: pointer acceleration speed, valid values are from `-1.0` to `1.0` where the default is `0.0`.
-- `accel-profile`: can be `adaptive` (the default) or `flat` (disables pointer acceleration).
+- `accel-profile`: can be `adaptive` (the default), `flat` (disables pointer acceleration), or `custom` <sup>Since: next release</sup> with the curve defined in a block after it. See [Custom Acceleration Curves](#custom-acceleration-curves) below.
 - `scroll-method`: when to generate scroll events instead of pointer motion events, can be `no-scroll`, `two-finger`, `edge`, or `on-button-down`.
   The default and supported methods vary depending on the device type.
 - `scroll-button`: <sup>Since: 0.1.10</sup> the button code used for the `on-button-down` scroll method. You can find it in `libinput debug-events`.
@@ -298,6 +302,26 @@ Falls back to those when no window is focused (for example, in the overview).
 
     When the tablet is also mapped to a specific output via `map-to-output`, the `map-to-focused-window` flag will map the tablet to the active window on that output.
     If the tablet isn't mapped to any specific output, it will map the tablet to the current focused window regardless of where it is.
+
+#### Custom Acceleration Curves
+
+With `accel-profile "custom"`, the acceleration curve is defined in the block after it, instead of using one of libinput's built-in profiles:
+
+```kdl
+input {
+    trackpoint {
+        accel-profile "custom" {
+            step 0.5
+            points 0.0 0.1 0.5 1.0
+        }
+    }
+}
+```
+
+`step` is the spacing between curve points along the device-speed axis, in device units per millisecond.
+`points` are the pointer speeds at device speeds `0`, `step`, `2 * step`, and so on, so the example above defines the curve `(0, 0.0)`, `(0.5, 0.1)`, `(1.0, 0.5)`, `(1.5, 1.0)`.
+
+For more information about custom acceleration curves, see the [libinput documentation](https://wayland.freedesktop.org/libinput/doc/latest/pointer-acceleration.html#ptraccel-profile-custom).
 
 ### General Settings
 
