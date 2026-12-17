@@ -17,7 +17,7 @@
           cairo,
           dbus,
           libGL,
-          libdisplay-info_0_3,
+          libdisplay-info,
           libinput,
           seatd,
           libxkbcommon,
@@ -80,7 +80,7 @@
               cairo
               dbus
               libGL
-              libdisplay-info_0_3
+              libdisplay-info
               libinput
               seatd
               libxkbcommon
