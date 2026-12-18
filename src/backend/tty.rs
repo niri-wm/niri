@@ -6,7 +6,7 @@ use std::iter::zip;
 use std::num::NonZeroU64;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -519,6 +519,8 @@ impl<D: Device> Device for ConnectorProbe<'_, D> {
 
 enum ConnectorScan {
     Unavailable,
+    // A replacement may reuse the same device ID, but never the old DRM fd.
+    Removed,
     // A session pause alone need not wake a GPU with no connected displays.
     PausedIdle,
     Scanned {
@@ -532,6 +534,10 @@ impl ConnectorScan {
         power: Option<PowerState>,
         mut connectors: impl Iterator<Item = connector::State>,
     ) {
+        if matches!(self, Self::Removed) {
+            return;
+        }
+
         // Sleep and VT notifications can overlap. A device event invalidates either pause.
         *self = if power == Some(PowerState::Suspended)
             && (self.is_complete() || matches!(self, Self::PausedIdle))
@@ -549,9 +555,27 @@ impl ConnectorScan {
             | UdevEvent::Changed { device_id }
             | UdevEvent::Removed { device_id } => *device_id,
         };
-        if changed == id {
-            *self = Self::Unavailable;
+        if changed != id || matches!(self, Self::Removed) {
+            return;
         }
+        *self = match event {
+            UdevEvent::Removed { .. } => Self::Removed,
+            _ => Self::Unavailable,
+        };
+    }
+
+    fn take_device_for_resume(
+        &self,
+        id: dev_t,
+        ignored: bool,
+        new_devices: &mut HashMap<dev_t, PathBuf>,
+    ) -> bool {
+        if ignored {
+            new_devices.remove(&id);
+            return false;
+        }
+        // Leave a replacement in the list for device_added() after the old fd is closed.
+        !matches!(self, Self::Removed) && new_devices.remove(&id).is_some()
     }
 
     fn needs_resume_probe(&self, force_disable: bool) -> bool {
@@ -1933,26 +1957,21 @@ impl Tty {
             .map(|(device_id, path)| (device_id, path.to_owned()))
             .collect::<HashMap<_, _>>();
 
-        let removed_devices = self
-            .devices
-            .keys()
-            .filter(|node| {
-                !device_list.contains_key(&node.dev_id()) || self.ignored_nodes.contains(node)
-            })
-            .copied()
-            .collect::<Vec<_>>();
-
-        let remaining_devices = self
-            .devices
-            .keys()
-            .filter(|node| {
-                device_list.contains_key(&node.dev_id()) && !self.ignored_nodes.contains(node)
-            })
-            .copied()
-            .collect::<Vec<_>>();
+        let mut remaining_devices = Vec::new();
+        let mut removed_devices = Vec::new();
+        for (&node, device) in &self.devices {
+            if device.last_scan.take_device_for_resume(
+                node.dev_id(),
+                self.ignored_nodes.contains(&node),
+                &mut device_list,
+            ) {
+                remaining_devices.push(node);
+            } else {
+                removed_devices.push(node);
+            }
+        }
 
         for node in removed_devices {
-            device_list.remove(&node.dev_id());
             self.device_removed(node.dev_id(), niri);
         }
 
@@ -1963,8 +1982,6 @@ impl Tty {
             .force_disable_connectors_on_resume;
         let mut waking = HashSet::new();
         for node in remaining_devices {
-            device_list.remove(&node.dev_id());
-
             let key = self.gpu_power_key(node);
             let is_suspended = self
                 .gpu_power
@@ -6057,6 +6074,39 @@ mod tests {
         };
         partial.pause(suspended, disconnected());
         assert!(partial.needs_resume_probe(false));
+    }
+
+    #[test]
+    fn resume_reopens_a_replaced_drm_node() {
+        let id = 2;
+        let path = PathBuf::from("/dev/dri/card1");
+        let devices = || HashMap::from([(id, path.clone())]);
+        let mut scan = ConnectorScan::PausedIdle;
+        scan.on_paused_udev(id, &UdevEvent::Removed { device_id: 1 });
+        assert!(!scan.needs_resume_probe(false));
+        assert!(!scan.take_device_for_resume(id, false, &mut HashMap::new()));
+        scan.on_paused_udev(id, &UdevEvent::Changed { device_id: id });
+        let mut new = devices();
+        assert!(scan.take_device_for_resume(id, false, &mut new));
+        assert!(new.is_empty());
+        assert!(scan.needs_resume_probe(false));
+
+        scan.on_paused_udev(id, &UdevEvent::Removed { device_id: id });
+        assert!(!scan.take_device_for_resume(id, false, &mut HashMap::new()));
+        scan.on_paused_udev(
+            id,
+            &UdevEvent::Added {
+                device_id: id,
+                path: path.clone(),
+            },
+        );
+        scan.on_paused_udev(id, &UdevEvent::Changed { device_id: id });
+        scan.pause(Some(PowerState::Suspended), std::iter::empty());
+        let mut new = devices();
+        assert!(!scan.take_device_for_resume(id, false, &mut new));
+        assert_eq!(new.get(&id), Some(&path));
+        assert!(!scan.take_device_for_resume(id, true, &mut new));
+        assert!(new.is_empty());
     }
 
     #[test]
