@@ -4,7 +4,7 @@ use std::fmt::Write;
 use std::hash::Hash;
 use std::iter::zip;
 use std::num::NonZeroU64;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::rc::Rc;
@@ -483,14 +483,67 @@ type GbmDrmCompositor = DrmCompositor<
     DeviceFd,
 >;
 
-struct ConnectorScanRetry {
-    timer: RegistrationToken,
-    cleanup: bool,
+// DrmScanner skips failed get_connector calls and may keep the previous Info.
+// Observe errors during its probe without forcing a second EDID read.
+struct ConnectorProbe<'a, D> {
+    drm: &'a D,
+    unreadable: RefCell<HashSet<connector::Handle>>,
+}
+
+impl<D: AsFd> AsFd for ConnectorProbe<'_, D> {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.drm.as_fd()
+    }
+}
+
+impl<D: Device> smithay::reexports::drm::Device for ConnectorProbe<'_, D> {}
+
+impl<D: Device> Device for ConnectorProbe<'_, D> {
+    fn resource_handles(&self) -> io::Result<control::ResourceHandles> {
+        self.drm.resource_handles()
+    }
+
+    fn get_connector(
+        &self,
+        handle: connector::Handle,
+        force_probe: bool,
+    ) -> io::Result<connector::Info> {
+        self.drm
+            .get_connector(handle, force_probe)
+            .inspect_err(|err| {
+                debug!("could not read connector {handle:?}: {err}");
+                self.unreadable.borrow_mut().insert(handle);
+            })
+    }
+}
+
+enum ConnectorScan {
+    Unavailable,
+    Scanned {
+        unreadable: HashSet<connector::Handle>,
+    },
+}
+
+impl ConnectorScan {
+    fn is_current(&self, handle: connector::Handle) -> bool {
+        matches!(self, Self::Scanned { unreadable } if !unreadable.contains(&handle))
+    }
+
+    fn is_complete(&self) -> bool {
+        matches!(self, Self::Scanned { unreadable } if unreadable.is_empty())
+    }
+}
+
+enum PendingCleanup {
+    Disconnect,
+    Resume,
 }
 
 pub struct OutputDevice {
     token: RegistrationToken,
-    connector_scan_retry: Option<ConnectorScanRetry>,
+    connector_scan_retry: Option<RegistrationToken>,
+    last_scan: ConnectorScan,
+    pending_cleanup: Option<PendingCleanup>,
     // The renderer can be unloaded while the KMS device stays registered.
     power_key: DrmNode,
     render_node: Option<DrmNode>,
@@ -526,6 +579,9 @@ impl OutputDevice {
 
         let mut builder = DrmLeaseBuilder::new(&self.drm);
         for connector in request.connectors {
+            if !self.last_scan.is_current(connector) {
+                return Err(LeaseRejected::default());
+            }
             let (_, crtc) = self
                 .non_desktop_connectors
                 .iter()
@@ -1587,8 +1643,9 @@ impl Tty {
 
         for device in self.devices.values_mut() {
             if let Some(retry) = device.connector_scan_retry.take() {
-                niri.event_loop.remove(retry.timer);
+                niri.event_loop.remove(retry);
             }
+            device.last_scan = ConnectorScan::Unavailable;
         }
 
         for mut pending in self.pending_device_inits.drain().map(|(_, v)| v) {
@@ -2207,6 +2264,8 @@ impl Tty {
         let device = OutputDevice {
             token,
             connector_scan_retry: None,
+            last_scan: ConnectorScan::Unavailable,
+            pending_cleanup: None,
             power_key,
             render_node,
             drm,
@@ -2241,32 +2300,27 @@ impl Tty {
         Ok(())
     }
 
-    fn scan_device_with_retry(
-        &mut self,
-        node: DrmNode,
-        niri: &mut Niri,
-        mut cleanup: bool,
-    ) -> bool {
+    fn scan_device_with_retry(&mut self, node: DrmNode, niri: &mut Niri, cleanup: bool) -> bool {
         let Some(device) = self.devices.get_mut(&node) else {
             return false;
         };
         let registration = device.token;
 
+        // A hotplug can overtake the rescan scheduled by a VT switch.
+        if cleanup {
+            device.pending_cleanup = Some(PendingCleanup::Resume);
+        }
         if let Some(retry) = device.connector_scan_retry.take() {
-            niri.event_loop.remove(retry.timer);
-            // A hotplug can overtake the rescan scheduled by a VT switch.
-            cleanup |= retry.cleanup;
+            niri.event_loop.remove(retry);
         }
         if !device.drm.is_active() {
+            device.last_scan = ConnectorScan::Unavailable;
             self.check_suspend_device(niri, node);
             return false;
         }
 
-        let scanned = self.scan_device(node, niri, cleanup);
-        if cleanup {
-            self.restore_device_properties(node);
-        }
-        if scanned {
+        let scanned = self.scan_device(node, niri);
+        if scanned && self.devices[&node].last_scan.is_complete() {
             return true;
         }
 
@@ -2296,10 +2350,7 @@ impl Tty {
                     return;
                 }
 
-                if tty.scan_device(node, &mut state.niri, cleanup) {
-                    if cleanup {
-                        tty.restore_device_properties(node);
-                    }
+                if tty.scan_device(node, &mut state.niri) {
                     tty.apply_output_config(&mut state.niri, false);
                 } else {
                     tty.check_suspend_device(&mut state.niri, node);
@@ -2308,7 +2359,7 @@ impl Tty {
         ) {
             Ok(timer) => {
                 if let Some(device) = self.devices.get_mut(&node) {
-                    device.connector_scan_retry = Some(ConnectorScanRetry { timer, cleanup });
+                    device.connector_scan_retry = Some(timer);
                 }
             }
             Err(err) => {
@@ -2316,7 +2367,8 @@ impl Tty {
                 self.check_suspend_device(niri, node);
             }
         }
-        false
+        // Other connectors on the same GPU may already have usable modes.
+        scanned
     }
 
     pub(crate) fn check_suspend_device(&mut self, niri: &mut Niri, node: DrmNode) {
@@ -2371,7 +2423,7 @@ impl Tty {
 
                 // Release stale KMS resources before leaving the GPU idle.
                 for (dev_node, device) in &tty.devices {
-                    if device.power_key == key {
+                    if device.power_key == key && device.last_scan.is_complete() {
                         if let Err(err) = device.cleanup_mismatching_resources(&|_, _| true) {
                             warn!(
                                 "error disabling CRTCs prior to secondary GPU suspend on {dev_node:?}: {err:?}"
@@ -2522,23 +2574,33 @@ impl Tty {
         }
     }
 
-    fn scan_device(&mut self, node: DrmNode, niri: &mut Niri, cleanup: bool) -> bool {
+    fn scan_device(&mut self, node: DrmNode, niri: &mut Niri) -> bool {
         let Some(device) = self.devices.get_mut(&node) else {
             return false;
         };
 
+        device.last_scan = ConnectorScan::Unavailable;
         if !device.drm.is_active() {
             return false;
         }
 
         // DrmScanner will preserve any existing connector-CRTC mapping.
-        let scan_result = match device.drm_scanner.scan_connectors(&device.drm) {
+        let probe = ConnectorProbe {
+            drm: &device.drm,
+            unreadable: RefCell::default(),
+        };
+        let scan_result = match device.drm_scanner.scan_connectors(&probe) {
             Ok(x) => x,
             Err(err) => {
-                warn!("error scanning connectors: {err:?}");
+                warn!("error scanning connectors on {node}: {err:?}");
                 return false;
             }
         };
+        let unreadable = probe.unreadable.into_inner();
+        if !unreadable.is_empty() {
+            warn!("could not read connectors {unreadable:?} on {node}");
+        }
+        device.last_scan = ConnectorScan::Scanned { unreadable };
 
         let mut added = Vec::new();
         let mut removed = Vec::new();
@@ -2641,9 +2703,17 @@ impl Tty {
             device.known_crtcs.insert(crtc, info);
         }
 
-        // A VT switch may leave KMS state from another compositor.
-        let needs_cleanup = cleanup || !removed.is_empty();
-        if needs_cleanup {
+        // Do not disable CRTCs on the basis of missing or stale connector data.
+        let device = self.devices.get_mut(&node).unwrap();
+        if !removed.is_empty() {
+            device
+                .pending_cleanup
+                .get_or_insert(PendingCleanup::Disconnect);
+        }
+        if !device.last_scan.is_complete() {
+            return true;
+        }
+        if let Some(reason) = device.pending_cleanup.take() {
             let device = self.devices.get(&node).unwrap();
 
             // Follow the logic in on_output_config_changed().
@@ -2668,6 +2738,7 @@ impl Tty {
             if let Err(err) = device.cleanup_mismatching_resources(&should_be_off) {
                 warn!("error cleaning up connectors: {err:?}");
             }
+            drop(config);
 
             let device = self.devices.get_mut(&node).unwrap();
             for surface in device.surfaces.values_mut() {
@@ -2678,6 +2749,25 @@ impl Tty {
                     warn!("error resetting DrmCompositor state: {err:?}");
                 }
                 surface.compositor.reset_buffers();
+            }
+
+            if matches!(reason, PendingCleanup::Resume) {
+                self.restore_device_properties(node);
+            }
+            // Cleanup can clear cursor and overlay planes even on surviving outputs.
+            let outputs = niri
+                .global_space
+                .outputs()
+                .filter(|output| {
+                    output
+                        .user_data()
+                        .get::<TtyOutputState>()
+                        .is_some_and(|s| s.node == node)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            for output in outputs {
+                niri.queue_redraw(&output);
             }
         }
 
@@ -2730,7 +2820,7 @@ impl Tty {
 
         let mut device = self.devices.remove(&node).unwrap();
         if let Some(retry) = device.connector_scan_retry.take() {
-            niri.event_loop.remove(retry.timer);
+            niri.event_loop.remove(retry);
         }
         let device_fd = device.drm.device_fd().device_fd();
 
@@ -3907,6 +3997,7 @@ impl Tty {
                 let power_key = self.gpu_power_key(*node);
                 let can_query = self.gpu_access_allowed()
                     && device.drm.is_active()
+                    && device.last_scan.is_current(connector.handle())
                     && self
                         .gpu_power
                         .get(&power_key)
@@ -4120,7 +4211,9 @@ impl Tty {
             // Check if any external monitor is connected.
             for device in self.devices.values() {
                 for (connector, _crtc) in device.drm_scanner.crtcs() {
-                    if !is_laptop_panel(&format_connector_name(connector)) {
+                    if device.last_scan.is_current(connector.handle())
+                        && !is_laptop_panel(&format_connector_name(connector))
+                    {
                         return true;
                     }
                 }
@@ -4162,6 +4255,9 @@ impl Tty {
 
         for (&node, device) in &mut self.devices {
             for (&crtc, surface) in device.surfaces.iter_mut() {
+                if !device.last_scan.is_current(surface.connector) {
+                    continue;
+                }
                 let config = self
                     .config
                     .borrow()
@@ -4308,6 +4404,9 @@ impl Tty {
 
             // stop leasing connectors iff presently leased & no longer configured for lease
             for &(conn, crtc) in &device.non_desktop_connectors {
+                if !device.last_scan.is_current(conn) {
+                    continue;
+                }
                 let Some(connector) = device.drm_scanner.connectors().get(&conn) else {
                     continue;
                 };
@@ -4345,7 +4444,9 @@ impl Tty {
 
             for (connector, crtc) in device.drm_scanner.crtcs() {
                 // Check if connected.
-                if connector.state() != connector::State::Connected {
+                if !device.last_scan.is_current(connector.handle())
+                    || connector.state() != connector::State::Connected
+                {
                     continue;
                 }
 
@@ -4436,7 +4537,9 @@ impl Tty {
         for device in self.devices.values() {
             for (connector, crtc) in device.drm_scanner.crtcs() {
                 // Check if connected.
-                if connector.state() != connector::State::Connected {
+                if !device.last_scan.is_current(connector.handle())
+                    || connector.state() != connector::State::Connected
+                {
                     continue;
                 }
 
@@ -5797,6 +5900,57 @@ mod tests {
             *workers[&kept].lock().unwrap(),
             WakeupState::Pending
         ));
+    }
+
+    #[test]
+    fn connector_probe_excludes_only_unreadable_connectors() {
+        struct Card(std::fs::File);
+        impl AsFd for Card {
+            fn as_fd(&self) -> BorrowedFd<'_> {
+                self.0.as_fd()
+            }
+        }
+        impl smithay::reexports::drm::Device for Card {}
+        impl Device for Card {
+            fn get_connector(
+                &self,
+                _: connector::Handle,
+                force_probe: bool,
+            ) -> io::Result<connector::Info> {
+                assert!(force_probe);
+                Err(io::Error::from_raw_os_error(libc::EIO))
+            }
+        }
+
+        let failed = control::from_u32(17).unwrap();
+        let other = control::from_u32(18).unwrap();
+        let card = Card(std::fs::File::open("/dev/null").unwrap());
+        let probe = ConnectorProbe {
+            drm: &card,
+            unreadable: RefCell::default(),
+        };
+        assert_eq!(
+            probe
+                .get_connector(failed, true)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EIO)
+        );
+        let partial = ConnectorScan::Scanned {
+            unreadable: probe.unreadable.into_inner(),
+        };
+        assert!(!partial.is_complete());
+        assert!(!partial.is_current(failed));
+        assert!(partial.is_current(other));
+
+        assert!(!ConnectorScan::Unavailable.is_complete());
+        assert!(!ConnectorScan::Unavailable.is_current(other));
+        let retry = ConnectorScan::Scanned {
+            unreadable: HashSet::new(),
+        };
+        assert!(retry.is_complete());
+        assert!(retry.is_current(failed));
+        assert!(retry.is_current(other));
     }
 
     #[test]
