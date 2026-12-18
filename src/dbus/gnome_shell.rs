@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Context as _;
 use futures_util::StreamExt as _;
-use niri_config::{Action, Bind, BoundAction, Key};
+use niri_config::{Action, Bind, BoundAction, Key, Trigger};
 use serde::Deserialize;
 use smithay::backend::input::InputTime;
 use smithay::wayland::xdg_activation::XdgActivationState;
@@ -104,6 +104,19 @@ impl GlobalShortcutsPortalBinds {
             warn!(
                 "failed to parse key from accelerator \"{}\" (converted to canonical form \
                 \"{converted_accelerator}\")",
+                accelerator.accelerator
+            );
+            return INVALID_ACTION;
+        };
+
+        // Allow only keyboard binds.
+        //
+        // gnome-control-center only lets you input keyboard binds. Allowing mouse and other binds
+        // would need corresponding changes to mods_with_mouse_binds and such.
+        if !matches!(key.trigger, Trigger::Keysym(_) | Trigger::Modifier(_)) {
+            warn!(
+                "refusing non-keyboard bind (tried to bind accelerator \"{}\",
+                 converted to canonical form \"{converted_accelerator}\")",
                 accelerator.accelerator
             );
             return INVALID_ACTION;
