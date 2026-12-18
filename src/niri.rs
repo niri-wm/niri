@@ -2775,6 +2775,8 @@ impl Niri {
         let mutter_x11_interop_state =
             MutterX11InteropManagerState::new::<State, _>(&display_handle, move |_| true);
 
+        // We don't have any user consent dialog for xx-hotkey-v1 for now, so don't let sandboxed
+        // clients access it. Otherwise they can overwrite a lot of commonly used keys like Ctrl+X.
         let xx_hotkey_state =
             XxHotkeyManagerState::new::<State, _>(&display_handle, client_is_unrestricted);
 

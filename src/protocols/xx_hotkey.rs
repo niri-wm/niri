@@ -272,6 +272,8 @@ where
                     BTN_LEFT => Ok(Trigger::MouseLeft),
                     BTN_RIGHT => Ok(Trigger::MouseRight),
                     BTN_MIDDLE => Ok(Trigger::MouseMiddle),
+                    // Treat these pairs as equal as they depend on the mouse.
+                    // This behavior matches Smithay, winit, Chromium.
                     BTN_BACK | BTN_SIDE => Ok(Trigger::MouseBack),
                     BTN_FORWARD | BTN_EXTRA => Ok(Trigger::MouseForward),
                     _ => Err("This mouse button is not supported"),
@@ -311,6 +313,8 @@ where
                 let bind = make_bind(key, id);
                 let hotkeys = &mut state.hotkeys;
                 if let Some(hotkey) = hotkeys.iter_mut().find(|h| h.resource == *resource) {
+                    // Replacing the ID here is fine even for a held bind:
+                    // the release will be delivered because the old ID is stored in triggered_by.
                     hotkey.id = id;
                     hotkey.bind = bind;
                 } else {
