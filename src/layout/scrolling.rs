@@ -4737,17 +4737,11 @@ impl<W: LayoutElement> Column<W> {
 
         // In tabbed display mode, fill fixed heights right away.
         if is_tabbed {
-            // All tiles have the same height, equal to the height of the only fixed tile (if any).
-            let tabbed_height = heights
-                .iter()
-                .find_map(|h| {
-                    if let WindowHeight::Fixed(h) = h {
-                        Some(*h)
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(max_tile_height);
+            // An explicit height applies to the whole tabbed column.
+            let fixed_height = heights.iter().find_map(|h| match h {
+                WindowHeight::Fixed(h) => Some(*h),
+                _ => None,
+            });
 
             // We also take min height of all tabs into account.
             let min_height = min_size
@@ -4759,9 +4753,19 @@ impl<W: LayoutElement> Column<W> {
             // But, if there's a larger-than-workspace tab, we don't want to force all tabs to that
             // size.
             let min_height = f64::min(max_tile_height, min_height);
-            let tabbed_height = f64::max(tabbed_height, min_height);
-
-            heights.fill(WindowHeight::Fixed(tabbed_height));
+            if let Some(height) = fixed_height {
+                heights.fill(WindowHeight::Fixed(height.max(min_height)));
+            } else {
+                // Round the window height as in normal columns. Tabs can have different borders.
+                for (tile, height) in zip(&self.tiles, &mut heights) {
+                    let h = tile
+                        .window_height_for_tile_height(max_tile_height)
+                        .round()
+                        .max(1.);
+                    let h = tile.tile_height_for_window_height(h).max(min_height);
+                    *height = WindowHeight::Fixed(h);
+                }
+            }
 
             // The following logic will apply individual min/max height, etc.
         }
