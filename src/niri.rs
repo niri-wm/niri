@@ -248,6 +248,9 @@ pub struct Niri {
     /// Whether the at-startup=true window rules are active.
     pub is_at_startup: bool,
 
+    /// Reconsider the default monitor once the initial GPU probes finish.
+    pub(crate) startup_focus_pending: bool,
+
     /// Clock for driving animations.
     pub clock: Clock,
 
@@ -881,6 +884,13 @@ impl State {
 
     fn refresh(&mut self) {
         let _span = tracy_client::span!("State::refresh");
+
+        if self.niri.startup_focus_pending
+            && !matches!(&self.backend, Backend::Tty(tty) if tty.has_pending_outputs())
+        {
+            self.niri.startup_focus_pending = false;
+            self.focus_default_monitor();
+        }
 
         // Handle commits for surfaces whose blockers cleared this cycle. This should happen before
         // layout.refresh() since this is where these surfaces handle commits.
@@ -3007,6 +3017,7 @@ impl Niri {
                 |_, _, state| {
                     let _span = tracy_client::span!("startup timeout");
                     state.niri.is_at_startup = false;
+                    state.niri.startup_focus_pending = false;
                     state.niri.recompute_window_rules();
                     state.niri.recompute_layer_rules();
                     TimeoutAction::Drop
@@ -3028,6 +3039,7 @@ impl Niri {
             is_session_instance,
             start_time: Instant::now(),
             is_at_startup: true,
+            startup_focus_pending: false,
             clock: animation_clock,
 
             layout,

@@ -1628,6 +1628,7 @@ impl Tty {
     }
 
     fn cancel_gpu_work(&mut self, niri: &mut Niri) {
+        niri.startup_focus_pending = false;
         for power in self.gpu_power.values_mut() {
             if let Some(token) = power.suspend_timer.take() {
                 niri.event_loop.remove(token);
@@ -1783,6 +1784,19 @@ impl Tty {
                 warn!("error adding device: {err:?}");
             }
         }
+
+        niri.startup_focus_pending = self.has_pending_outputs();
+    }
+
+    pub(crate) fn has_pending_outputs(&self) -> bool {
+        // Failed devices without a retry stay registered until the next hotplug.
+        self.pending_device_inits
+            .values()
+            .any(|init| init.timer_token.is_some())
+            || self
+                .devices
+                .values()
+                .any(|dev| dev.connector_scan_retry.is_some())
     }
 
     fn on_udev_event(&mut self, niri: &mut Niri, event: UdevEvent) {
@@ -1793,6 +1807,17 @@ impl Tty {
                 if !self.gpu_access_allowed() {
                     debug!("skipping UdevEvent::Added while GPU access is paused");
                     return;
+                }
+
+                // A new GPU belongs to a later hotplug, not the initial output selection.
+                if niri.startup_focus_pending
+                    && !self
+                        .pending_device_inits
+                        .keys()
+                        .chain(self.devices.keys())
+                        .any(|node| node.dev_id() == device_id)
+                {
+                    niri.startup_focus_pending = false;
                 }
 
                 // Recompute ignored nodes to resolve symlinks (like /dev/dri/by-path/...) to their
