@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use insta::assert_snapshot;
 use niri_config::{Action, BoundAction, Config};
 use smithay::backend::input::{InputEvent, InputTime, KeyState, Keycode};
-use smithay::input::keyboard::keysyms::{KEY_Shift_L, KEY_Super_L, KEY_q, KEY_KP_1};
+use smithay::input::keyboard::keysyms::{KEY_Shift_L, KEY_Super_L, KEY_q, KEY_w, KEY_KP_1};
 use smithay::input::keyboard::xkb::Keymap;
 use wayland_client::protocol::wl_pointer;
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -2766,6 +2766,51 @@ fn hotkey_revoked_by_config_reload() {
         surface key pressed: 16
     -AD01  24 XK_q
         surface key released: 16
+    -LWIN 133 XK_Super_L
+        surface key released: 125
+        surface modifiers: depressed=0, latched=0, locked=0, group=0
+    ");
+}
+
+#[test]
+fn hotkey_recommit_while_held() {
+    let (mut f, id, surface) = set_up("");
+    let hotkey = f
+        .client(id)
+        .state
+        .bind_key_hotkey(KEY_q, HotkeyModifiers::Super);
+    f.roundtrip(id);
+
+    let mut output = run_f(&mut f, id, &surface, "+LWIN +LatQ");
+
+    hotkey.set_key_trigger(KEY_w, HotkeyModifiers::Super);
+    hotkey.commit();
+    f.roundtrip(id);
+
+    // Pressed binds must not lose release events.
+    output.push_str(&run_f(
+        &mut f,
+        id,
+        &surface,
+        "+LatW -LatW -LatQ +LatW -LatW -LWIN",
+    ));
+
+    assert_snapshot!(output, @"
+        hotkey bound
+    +LWIN 133 XK_Super_L
+        surface key pressed: 125
+        surface modifiers: depressed=64, latched=0, locked=0, group=0
+    +AD01  24 XK_q
+        hotkey triggered
+        hotkey bound
+    +AD02  25 XK_w
+    -AD02  25 XK_w
+    -AD01  24 XK_q
+        hotkey released
+    +AD02  25 XK_w
+        hotkey triggered
+    -AD02  25 XK_w
+        hotkey released
     -LWIN 133 XK_Super_L
         surface key released: 125
         surface modifiers: depressed=0, latched=0, locked=0, group=0

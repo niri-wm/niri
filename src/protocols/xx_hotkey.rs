@@ -107,6 +107,14 @@ impl XxHotkeyManagerState {
 
         // Triggers aren't exclusive: every hotkey bound to this one fires.
         for hotkey in self.hotkeys.iter_mut().filter(|h| h.bind.key == key) {
+            // A hotkey can already be held in these cases:
+            // - two physical keys can trigger the same hotkey (e.g. BTN_BACK and BTN_SIDE)
+            // - a client changes the hotkey while it's held, and the user presses the new one
+            // In this case, don't send a second press.
+            if hotkey.triggered_by.is_some() {
+                continue;
+            }
+
             hotkey.triggered_by = Some(id);
             hotkey.resource.triggered(serial, time);
         }
@@ -132,6 +140,12 @@ impl XxHotkeyManagerState {
         };
 
         for hotkey in self.hotkeys.iter().filter(|h| h.bind.key == key) {
+            // Don't send a tap if the hotkey is still pressed, which can happen when the hotkey
+            // changes (see comment in press()).
+            if hotkey.triggered_by.is_some() {
+                continue;
+            }
+
             hotkey.resource.triggered(serial, time);
             hotkey.resource.released(serial, time);
         }
