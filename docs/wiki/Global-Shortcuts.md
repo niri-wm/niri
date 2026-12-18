@@ -2,8 +2,8 @@
 
 <sup>Since: next release</sup>
 
-Applications can add hotkeys that work across the desktop using the [Global Shortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html).
-For example, Discord uses this portal for their keybinds like push-to-talk.
+Applications can add hotkeys that work across the desktop using the [Global Shortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html) or the [xx-hotkey-v1] Wayland protocol.
+For example, Discord uses the portal for their keybinds like push-to-talk.
 
 This page describes hotkeys registered by applications; for niri binds see [the Key Bindings page](./Configuration:-Key-Bindings.md).
 
@@ -13,7 +13,9 @@ https://github.com/user-attachments/assets/9ee9657d-76b0-4679-980e-10da85f5de15
 
 </video>
 
-For global shortcuts to work, you need the following:
+### Global Shortcuts portal
+
+For the global shortcuts portal to work, you need the following:
 
 * A working `xdg-desktop-portal-gnome`. See [Important Software](./Important-Software.md#portals).
 * Either `gnome-control-center`, or [Dux Modular Shell] (DMS) starting from v2.2.
@@ -30,4 +32,15 @@ The GNOME Settings GUI normally refuses to run outside GNOME since many panels a
 $ XDG_CURRENT_DESKTOP=GNOME gnome-control-center
 ```
 
+### xx-hotkey-v1
+
+Applications can also use the [xx-hotkey-v1] Wayland protocol to register global shortcuts.
+No special setup is necessary and there's no confirmation dialog.
+
+>[!NOTE]
+>
+> Since niri doesn't currently have any confirmation for xx-hotkey-v1, this protocol is not exposed to sandboxed clients (such as Flatpak apps).
+> Those apps should use the global shortcuts portal instead.
+
+[xx-hotkey-v1]: https://wayland.app/protocols/xx-hotkey-v1
 [Dux Modular Shell]: https://duxlabs.dev/
