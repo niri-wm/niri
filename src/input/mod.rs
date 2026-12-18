@@ -6133,19 +6133,30 @@ fn make_binds_iter<'a>(
         .chain(mru_open_binds)
         .chain(overview_binds);
 
-    // Binds requested by clients go last: xx-hotkey, then the GlobalShortcuts portal.
-    let all_binds = all_binds.chain(hotkeys.binds());
+    // Binds requested by clients go last: the GlobalShortcuts portal, then xx-hotkey.
+    // GlobalShortcuts is prioritized as it has a higher visibility and consent from the user.
     #[cfg(feature = "dbus")]
     let all_binds = all_binds.chain(global_shortcuts.binds());
+    let all_binds = all_binds.chain(hotkeys.binds());
 
     all_binds
 }
 
 /// Returns whether the config has a bind that takes precedence over a client bind with this key.
-pub fn is_bound_in_config(config: &Config, mod_key: ModKey, key: Key) -> bool {
+pub fn has_bind_shadowing_xx_hotkey(
+    config: &Config,
+    #[cfg(feature = "dbus")] global_shortcuts: &GlobalShortcutsPortalBinds,
+    mod_key: ModKey,
+    key: Key,
+) -> bool {
     let recent_windows = &config.recent_windows;
     let mru_binds = recent_windows.on.then_some(recent_windows.binds.iter());
-    let mut binds = config.binds.0.iter().chain(mru_binds.into_iter().flatten());
+    let binds = config.binds.0.iter().chain(mru_binds.into_iter().flatten());
+
+    #[cfg(feature = "dbus")]
+    let binds = binds.chain(global_shortcuts.binds());
+
+    let mut binds = binds;
 
     match key.trigger {
         Trigger::Keysym(keysym) => find_bind(

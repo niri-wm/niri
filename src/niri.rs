@@ -147,7 +147,7 @@ use crate::input::pick_color_grab::PickColorGrab;
 use crate::input::scroll_swipe_gesture::ScrollSwipeGesture;
 use crate::input::scroll_tracker::ScrollTracker;
 use crate::input::{
-    apply_libinput_settings, is_bound_in_config, mods_with_finger_scroll_binds,
+    apply_libinput_settings, has_bind_shadowing_xx_hotkey, mods_with_finger_scroll_binds,
     mods_with_horizontal_wheel_binds, mods_with_mouse_binds, mods_with_tablet_stylus_binds,
     mods_with_vertical_wheel_binds, TabletData,
 };
@@ -1870,9 +1870,17 @@ impl State {
                 .on_hotkey_config_updated(new_mod_key);
         }
 
-        self.niri
-            .xx_hotkey_state
-            .revoke_bound_by_compositor(|key| is_bound_in_config(&config, new_mod_key, key));
+        #[cfg(feature = "dbus")]
+        let global_shortcuts = &self.niri.global_shortcuts_portal_binds;
+        self.niri.xx_hotkey_state.revoke_bound_by_compositor(|key| {
+            has_bind_shadowing_xx_hotkey(
+                &config,
+                #[cfg(feature = "dbus")]
+                global_shortcuts,
+                new_mod_key,
+                key,
+            )
+        });
 
         if config.window_rules != old_config.window_rules {
             window_rules_changed = true;
@@ -2493,6 +2501,15 @@ impl State {
                 if let Err(err) = tx.send_blocking(results) {
                     warn!("error sending grab accelerators result to gnome shell: {err:?}");
                 }
+
+                // GlobalShortcuts binds take priority over xx-hotkey, so we need to inform it about
+                // potential conflicts.
+                let config = self.niri.config.borrow();
+                let global_shortcuts = &self.niri.global_shortcuts_portal_binds;
+                let mod_key = self.backend.mod_key(&config);
+                self.niri.xx_hotkey_state.revoke_bound_by_compositor(|key| {
+                    has_bind_shadowing_xx_hotkey(&config, global_shortcuts, mod_key, key)
+                });
             }
             ShellToNiri::UngrabAccelerators {
                 actions,

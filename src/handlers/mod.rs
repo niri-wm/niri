@@ -70,7 +70,7 @@ use smithay::wayland::xdg_activation::{
 
 pub use crate::handlers::xdg_shell::KdeDecorationsModeState;
 use crate::input::click_grab::ClickGrab;
-use crate::input::is_bound_in_config;
+use crate::input::has_bind_shadowing_xx_hotkey;
 use crate::layout::workspace::WorkspaceId;
 use crate::layout::{ActivateWindow, LayoutElement};
 use crate::niri::{DndIcon, NewClient, State};
@@ -855,7 +855,15 @@ impl XxHotkeyHandler for State {
 
     fn is_bound_by_compositor(&self, key: niri_config::Key) -> bool {
         let config = self.niri.config.borrow();
+        #[cfg(feature = "dbus")]
+        let global_shortcuts = &self.niri.global_shortcuts_portal_binds;
         let mod_key = self.backend.mod_key(&config);
-        is_bound_in_config(&config, mod_key, key)
+        has_bind_shadowing_xx_hotkey(
+            &config,
+            #[cfg(feature = "dbus")]
+            global_shortcuts,
+            mod_key,
+            key,
+        )
     }
 }
