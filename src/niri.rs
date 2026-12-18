@@ -34,7 +34,7 @@ use smithay::backend::renderer::element::{
     default_primary_scanout_output_compare, Element, Id, Kind, PrimaryScanoutOutput, RenderElement,
     RenderElementStates,
 };
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::Color32F;
 use smithay::desktop::utils::{
     bbox_from_surface_tree, output_update, send_dmabuf_feedback_surface_tree,
@@ -184,6 +184,7 @@ use crate::screencasting::Screencasting;
 use crate::ui::config_error_notification::ConfigErrorNotification;
 use crate::ui::exit_confirm_dialog::{ExitConfirmDialog, ExitConfirmDialogRenderElement};
 use crate::ui::hotkey_overlay::HotkeyOverlay;
+use crate::ui::lock_transition::LockTransition;
 use crate::ui::mru::{MruCloseRequest, WindowMruUi, WindowMruUiRenderElement};
 use crate::ui::screen_transition::{self, ScreenTransition};
 use crate::ui::screenshot_ui::{OutputScreenshot, ScreenshotUi, ScreenshotUiRenderElement};
@@ -201,6 +202,8 @@ use crate::window::mapped::{MappedId, WindowCastRenderElements};
 use crate::window::{InitialConfigureState, Mapped, ResolvedWindowRules, Unmapped, WindowRef};
 
 const CLEAR_COLOR_LOCKED: [f32; 4] = [0.3, 0.1, 0.1, 1.];
+
+type OutputTextures = Vec<(Output, [TextureBuffer<GlesTexture>; 3])>;
 
 /// How long to keep ignoring the power key after waking up.
 ///
@@ -282,6 +285,9 @@ pub struct Niri {
     pub blocker_cleared_rx: Receiver<Client>,
 
     pub output_state: HashMap<Output, OutputState>,
+
+    /// Textures captured before a session lock starts, keyed by output.
+    pending_lock_transition: HashMap<Output, [TextureBuffer<GlesTexture>; 3]>,
 
     // When false, we're idling with monitors powered off.
     pub monitors_active: bool,
@@ -560,6 +566,7 @@ pub struct OutputState {
     pub lock_surface: Option<LockSurface>,
     pub lock_color_buffer: SolidColorBuffer,
     screen_transition: Option<ScreenTransition>,
+    lock_transition: Option<LockTransition>,
     /// Damage tracker used for the debug damage visualization.
     pub debug_damage_tracker: OutputDamageTracker,
 }
@@ -2953,6 +2960,7 @@ impl Niri {
             global_space: Space::default(),
             sorted_outputs: Vec::default(),
             output_state: HashMap::new(),
+            pending_lock_transition: HashMap::new(),
             unmapped_windows: HashMap::new(),
             unmapped_layer_surfaces: HashSet::new(),
             mapped_layer_surfaces: HashMap::new(),
@@ -3352,6 +3360,7 @@ impl Niri {
             lock_surface: None,
             lock_color_buffer: SolidColorBuffer::new(size, CLEAR_COLOR_LOCKED),
             screen_transition: None,
+            lock_transition: None,
             debug_damage_tracker: OutputDamageTracker::from_output(&output),
         };
         let rv = self.output_state.insert(output.clone(), state);
@@ -4690,6 +4699,11 @@ impl Niri {
                     state.screen_transition = None;
                 }
             }
+            if let Some(transition) = &mut state.lock_transition {
+                if transition.is_done() {
+                    state.lock_transition = None;
+                }
+            }
         }
     }
 
@@ -4703,6 +4717,9 @@ impl Niri {
                 let transform = out.current_transform();
 
                 if let Some(transition) = &mut state.screen_transition {
+                    transition.update_render_elements(scale, transform);
+                }
+                if let Some(transition) = &mut state.lock_transition {
                     transition.update_render_elements(scale, transform);
                 }
 
@@ -4842,6 +4859,9 @@ impl Niri {
         // Next, the screen transition texture.
         {
             if let Some(transition) = &state.screen_transition {
+                push(transition.render(ctx.target).into());
+            }
+            if let Some(transition) = &state.lock_transition {
                 push(transition.render(ctx.target).into());
             }
         }
@@ -5298,7 +5318,8 @@ impl Niri {
             state.unfinished_animations_remain |= self.exit_confirm_dialog.are_animations_ongoing();
             state.unfinished_animations_remain |= self.screenshot_ui.are_animations_ongoing();
             state.unfinished_animations_remain |= self.window_mru_ui.are_animations_ongoing();
-            state.unfinished_animations_remain |= state.screen_transition.is_some();
+            state.unfinished_animations_remain |=
+                state.screen_transition.is_some() || state.lock_transition.is_some();
 
             // Also keep redrawing if the current cursor is animated.
             state.unfinished_animations_remain |= self
@@ -7287,7 +7308,11 @@ impl Niri {
         }
     }
 
-    pub fn lock(&mut self, confirmation: SessionLocker) {
+    pub fn lock(
+        &mut self,
+        confirmation: SessionLocker,
+        transition_textures: Option<OutputTextures>,
+    ) {
         // Check if another client is in the process of locking.
         if matches!(self.lock_state, LockState::WaitingForSurfaces { .. }) {
             // If the client is dead, this will refuse a new one, but that's fine since this state
@@ -7307,6 +7332,7 @@ impl Niri {
             info!("locking session (replacing existing dead lock)");
 
             // The screens have not been blanked yet, go to Locking.
+            self.pending_lock_transition.clear();
             self.lock_state = LockState::Locking(confirmation);
             return;
         }
@@ -7326,11 +7352,17 @@ impl Niri {
             let lock = confirmation.ext_session_lock().clone();
             confirmation.lock();
             self.lock_state = LockState::Locked(lock);
+            self.pending_lock_transition.clear();
 
             return;
         }
 
         info!("locking session");
+
+        self.pending_lock_transition = transition_textures
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
 
         // If we have outputs, we need to redraw them before locking. But before we do that,
         // let's wait for the lock surfaces.
@@ -7404,11 +7436,26 @@ impl Niri {
 
                 if self.output_state.is_empty() {
                     // There are no outputs, lock the session right away.
+                    self.pending_lock_transition.clear();
                     let lock = confirmation.ext_session_lock().clone();
                     confirmation.lock();
                     self.lock_state = LockState::Locked(lock);
                 } else {
                     // There are outputs which we need to redraw before locking.
+                    let (animations_off, config) = {
+                        let config = self.config.borrow();
+                        (config.animations.off, config.animations.lock_screen_open.0)
+                    };
+                    let pending = mem::take(&mut self.pending_lock_transition);
+                    if !animations_off && !config.off {
+                        let clock = self.clock.clone();
+                        for (output, from_texture) in pending {
+                            if let Some(state) = self.output_state.get_mut(&output) {
+                                state.lock_transition =
+                                    Some(LockTransition::new(from_texture, config, clock.clone()));
+                            }
+                        }
+                    }
                     self.lock_state = LockState::Locking(confirmation);
                     self.queue_redraw_all();
                 }
@@ -7421,7 +7468,17 @@ impl Niri {
     }
 
     pub fn unlock(&mut self) {
+        self.unlock_with_transition(None, niri_config::Animation::new_off());
+    }
+
+    pub fn unlock_with_transition(
+        &mut self,
+        transition_textures: Option<OutputTextures>,
+        transition_config: niri_config::Animation,
+    ) {
         info!("unlocking session");
+
+        self.pending_lock_transition.clear();
 
         let prev = mem::take(&mut self.lock_state);
         if let LockState::WaitingForSurfaces { deadline_token, .. } = prev {
@@ -7430,7 +7487,25 @@ impl Niri {
 
         for output_state in self.output_state.values_mut() {
             output_state.lock_surface = None;
+            output_state.lock_transition = None;
         }
+
+        if let Some(textures) = transition_textures {
+            let animations_off = self.config.borrow().animations.off;
+            if !animations_off && !transition_config.off {
+                let clock = self.clock.clone();
+                for (output, from_texture) in textures {
+                    if let Some(state) = self.output_state.get_mut(&output) {
+                        state.lock_transition = Some(LockTransition::new(
+                            from_texture,
+                            transition_config,
+                            clock.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+
         self.queue_redraw_all();
     }
 
@@ -7717,8 +7792,12 @@ impl Niri {
         }
     }
 
-    pub fn do_screen_transition(&mut self, renderer: &mut GlesRenderer, delay_ms: Option<u16>) {
-        let _span = tracy_client::span!("Niri::do_screen_transition");
+    pub fn capture_output_textures(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        include_pointer: bool,
+    ) -> OutputTextures {
+        let _span = tracy_client::span!("Niri::capture_output_textures");
 
         self.update_render_elements(None);
 
@@ -7727,7 +7806,7 @@ impl Niri {
             .keys()
             .cloned()
             .filter_map(|output| {
-                let size = output.current_mode().unwrap().size;
+                let size = output.current_mode()?.size;
                 let transform = output.current_transform();
 
                 let scale = Scale::from(output.current_scale().fractional_scale());
@@ -7742,7 +7821,7 @@ impl Niri {
                         target,
                         xray: None,
                     };
-                    let elements = self.render_to_vec(ctx, &output, false);
+                    let elements = self.render_to_vec(ctx, &output, include_pointer);
                     let elements = elements.iter().rev();
 
                     let res = render_to_texture(
@@ -7779,6 +7858,14 @@ impl Niri {
                 Some((output, textures))
             })
             .collect();
+
+        textures
+    }
+
+    pub fn do_screen_transition(&mut self, renderer: &mut GlesRenderer, delay_ms: Option<u16>) {
+        let _span = tracy_client::span!("Niri::do_screen_transition");
+
+        let textures = self.capture_output_textures(renderer, false);
 
         let delay = delay_ms.map_or(screen_transition::DELAY, |d| {
             Duration::from_millis(u64::from(d))

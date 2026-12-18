@@ -646,6 +646,46 @@ mod tests {
         assert_eq!(config.input.keyboard.repeat_rate, 25);
     }
 
+    #[test]
+    fn parses_lock_screen_animations() {
+        let default = Config::parse_mem("").unwrap();
+        assert!(default.animations.lock_screen_open.0.off);
+        assert!(default.animations.lock_screen_close.0.off);
+
+        let config = Config::parse_mem(
+            r#"
+            animations {
+                lock-screen-open {
+                    duration-ms 250
+                    curve "ease-out-expo"
+                }
+                lock-screen-close {
+                    spring damping-ratio=1.0 stiffness=500 epsilon=0.01
+                }
+            }
+            "#,
+        )
+        .unwrap();
+
+        assert!(!config.animations.lock_screen_open.0.off);
+        assert_eq!(
+            config.animations.lock_screen_open.0.kind,
+            crate::animations::Kind::Easing(crate::animations::EasingParams {
+                duration_ms: 250,
+                curve: crate::animations::Curve::EaseOutExpo,
+            })
+        );
+        assert!(!config.animations.lock_screen_close.0.off);
+        assert_eq!(
+            config.animations.lock_screen_close.0.kind,
+            crate::animations::Kind::Spring(crate::animations::SpringParams {
+                damping_ratio: 1.0,
+                stiffness: 500,
+                epsilon: 0.01,
+            })
+        );
+    }
+
     #[track_caller]
     fn do_parse(text: &str) -> Config {
         Config::parse_mem(text)
@@ -2158,6 +2198,28 @@ mod tests {
                                 damping_ratio: 1.0,
                                 stiffness: 800,
                                 epsilon: 0.001,
+                            },
+                        ),
+                    },
+                ),
+                lock_screen_open: LockScreenAnim(
+                    Animation {
+                        off: true,
+                        kind: Easing(
+                            EasingParams {
+                                duration_ms: 200,
+                                curve: EaseOutQuad,
+                            },
+                        ),
+                    },
+                ),
+                lock_screen_close: LockScreenAnim(
+                    Animation {
+                        off: true,
+                        kind: Easing(
+                            EasingParams {
+                                duration_ms: 200,
+                                curve: EaseOutQuad,
                             },
                         ),
                     },

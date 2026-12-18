@@ -72,7 +72,7 @@ pub use crate::handlers::xdg_shell::KdeDecorationsModeState;
 use crate::input::click_grab::ClickGrab;
 use crate::layout::workspace::WorkspaceId;
 use crate::layout::{ActivateWindow, LayoutElement};
-use crate::niri::{DndIcon, NewClient, State};
+use crate::niri::{DndIcon, LockState, NewClient, State};
 use crate::protocols::ext_workspace::{self, ExtWorkspaceHandler, ExtWorkspaceManagerState};
 use crate::protocols::foreign_toplevel::{
     self, ForeignToplevelHandler, ForeignToplevelManagerState,
@@ -462,11 +462,38 @@ impl SessionLockHandler for State {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
-        self.niri.lock(confirmation);
+        let (animations_off, config) = {
+            let config = self.niri.config.borrow();
+            (config.animations.off, config.animations.lock_screen_open.0)
+        };
+        let transition_textures = if !animations_off
+            && !config.off
+            && matches!(self.niri.lock_state, LockState::Unlocked)
+        {
+            let Self { backend, niri, .. } = self;
+            backend.with_primary_renderer(|renderer| niri.capture_output_textures(renderer, false))
+        } else {
+            None
+        };
+        self.niri.lock(confirmation, transition_textures);
     }
 
     fn unlock(&mut self) {
-        self.niri.unlock();
+        let (animations_off, config) = {
+            let config = self.niri.config.borrow();
+            (config.animations.off, config.animations.lock_screen_close.0)
+        };
+        let transition_textures = if !animations_off
+            && !config.off
+            && matches!(self.niri.lock_state, LockState::Locked(_))
+        {
+            let Self { backend, niri, .. } = self;
+            backend.with_primary_renderer(|renderer| niri.capture_output_textures(renderer, false))
+        } else {
+            None
+        };
+        self.niri
+            .unlock_with_transition(transition_textures, config);
         self.niri.activate_monitors(&mut self.backend);
         self.niri.notify_activity();
     }
