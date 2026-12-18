@@ -73,7 +73,7 @@ use crate::input::click_grab::ClickGrab;
 use crate::input::has_bind_shadowing_xx_hotkey;
 use crate::layout::workspace::WorkspaceId;
 use crate::layout::{ActivateWindow, LayoutElement};
-use crate::niri::{DndIcon, NewClient, State};
+use crate::niri::{ClientState, DndIcon, NewClient, State};
 use crate::protocols::ext_workspace::{self, ExtWorkspaceHandler, ExtWorkspaceManagerState};
 use crate::protocols::foreign_toplevel::{
     self, ForeignToplevelHandler, ForeignToplevelManagerState,
@@ -787,6 +787,20 @@ impl XdgActivationHandler for State {
         // Touch has no enter event, so check against the last touch down instead.
         let touch_last_down = seat.get_touch().and_then(|touch| touch.last_down());
         if touch_last_down.is_some_and(|last_down| serial.is_no_older_than(&last_down)) {
+            return true;
+        }
+
+        // Check xx-hotkey serials that don't require an enter.
+        let Some(client_id) = data.client_id else {
+            return false;
+        };
+        let dh = &self.niri.display_handle;
+        let Ok(data) = dh.backend_handle().get_client_data(client_id) else {
+            return false;
+        };
+        let data = data.downcast_ref::<ClientState>().unwrap();
+
+        if data.can_create_xx_hotkey_activation_token(serial) {
             return true;
         }
 

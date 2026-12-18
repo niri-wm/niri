@@ -2795,12 +2795,12 @@ impl State {
             Action::XxHotkeyPress(id) => {
                 let serial = SERIAL_COUNTER.next_serial();
                 let hotkeys = &mut self.niri.xx_hotkey_state;
-                hotkeys.press(id, serial.into(), time.millis());
+                hotkeys.press(id, serial, time.millis());
             }
             Action::XxHotkeyRelease(id) => {
                 let serial = SERIAL_COUNTER.next_serial();
                 let hotkeys = &mut self.niri.xx_hotkey_state;
-                hotkeys.release(id, serial.into(), time.millis());
+                hotkeys.release(id, serial, time.millis());
             }
             Action::ForceSendFrameCallbacks => {
                 self.niri.force_send_frame_callbacks();

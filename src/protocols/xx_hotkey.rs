@@ -6,11 +6,13 @@ use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
+use smithay::utils::Serial;
 use smithay::wayland::{Dispatch2, GlobalDispatch2};
 use xx_hotkey_manager_v1::XxHotkeyManagerV1;
 use xx_hotkey_v1::XxHotkeyV1;
 
 use super::raw::xx_hotkey::v1::server::{xx_hotkey_manager_v1, xx_hotkey_v1};
+use crate::niri::ClientState;
 
 const VERSION: u32 = 1;
 
@@ -100,7 +102,7 @@ impl XxHotkeyManagerState {
     }
 
     /// Handles the press action of the bind with this id.
-    pub fn press(&mut self, id: u32, serial: u32, time: u32) {
+    pub fn press(&mut self, id: u32, serial: Serial, time: u32) {
         let Some(key) = self.key(id) else {
             return;
         };
@@ -116,17 +118,19 @@ impl XxHotkeyManagerState {
             }
 
             hotkey.triggered_by = Some(id);
-            hotkey.resource.triggered(serial, time);
+            hotkey.resource.triggered(serial.into(), time);
+            hotkey.store_serial(serial);
         }
     }
 
     /// Handles the release action of the bind with this id.
-    pub fn release(&mut self, id: u32, serial: u32, time: u32) {
+    pub fn release(&mut self, id: u32, serial: Serial, time: u32) {
         let mut released = false;
         for hotkey in &mut self.hotkeys {
             if hotkey.triggered_by == Some(id) {
                 hotkey.triggered_by = None;
-                hotkey.resource.released(serial, time);
+                hotkey.resource.released(serial.into(), time);
+                hotkey.store_serial(serial);
                 released = true;
             }
         }
@@ -146,8 +150,9 @@ impl XxHotkeyManagerState {
                 continue;
             }
 
-            hotkey.resource.triggered(serial, time);
-            hotkey.resource.released(serial, time);
+            hotkey.resource.triggered(serial.into(), time);
+            hotkey.resource.released(serial.into(), time);
+            hotkey.store_serial(serial);
         }
     }
 
@@ -166,6 +171,15 @@ impl XxHotkeyManagerState {
     fn key(&self, id: u32) -> Option<Key> {
         let hotkey = self.hotkeys.iter().find(|hotkey| hotkey.id == id)?;
         Some(hotkey.bind.key)
+    }
+}
+
+impl Hotkey {
+    fn store_serial(&self, serial: Serial) {
+        if let Some(client) = self.resource.client() {
+            let data = client.get_data::<ClientState>().unwrap();
+            data.store_xx_hotkey_serial(serial);
+        }
     }
 }
 
