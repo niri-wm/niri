@@ -73,7 +73,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
 use smithay::utils::{
     Buffer as BufferCoords, ClockSource, IsAlive as _, Logical, Monotonic, Physical, Point,
-    Rectangle, Scale, Size, Transform, SERIAL_COUNTER,
+    Rectangle, Scale, Serial, Size, Transform, SERIAL_COUNTER,
 };
 use smithay::wayland::background_effect::BackgroundEffectState;
 use smithay::wayland::compositor::{
@@ -148,9 +148,9 @@ use crate::input::pick_color_grab::PickColorGrab;
 use crate::input::scroll_swipe_gesture::ScrollSwipeGesture;
 use crate::input::scroll_tracker::ScrollTracker;
 use crate::input::{
-    apply_libinput_settings, mods_with_finger_scroll_binds, mods_with_horizontal_wheel_binds,
-    mods_with_mouse_binds, mods_with_tablet_stylus_binds, mods_with_vertical_wheel_binds,
-    TabletData,
+    apply_libinput_settings, has_bind_shadowing_xx_hotkey, mods_with_finger_scroll_binds,
+    mods_with_horizontal_wheel_binds, mods_with_mouse_binds, mods_with_tablet_stylus_binds,
+    mods_with_vertical_wheel_binds, TabletData,
 };
 use crate::ipc::server::IpcServer;
 use crate::layer::mapped::LayerSurfaceRenderElement;
@@ -167,6 +167,7 @@ use crate::protocols::gamma_control::GammaControlManagerState;
 use crate::protocols::mutter_x11_interop::MutterX11InteropManagerState;
 use crate::protocols::output_management::OutputManagementManagerState;
 use crate::protocols::screencopy::{Screencopy, ScreencopyManagerState};
+use crate::protocols::xx_hotkey::XxHotkeyManagerState;
 use crate::render_helpers::blur::BlurOptions;
 use crate::render_helpers::debug::push_opaque_regions;
 use crate::render_helpers::primary_gpu_texture::PrimaryGpuTextureRenderElement;
@@ -353,6 +354,7 @@ pub struct Niri {
     pub gamma_control_manager_state: GammaControlManagerState,
     pub activation_state: XdgActivationState,
     pub mutter_x11_interop_state: MutterX11InteropManagerState,
+    pub xx_hotkey_state: XxHotkeyManagerState,
 
     // This will not work as is outside of tests, so it is gated with #[cfg(test)] for now. In
     // particular, shaders will need to learn about the single pixel buffer. Also, it must be
@@ -1886,6 +1888,18 @@ impl State {
                 .on_hotkey_config_updated(new_mod_key);
         }
 
+        #[cfg(feature = "dbus")]
+        let global_shortcuts = &self.niri.global_shortcuts_portal_binds;
+        self.niri.xx_hotkey_state.revoke_bound_by_compositor(|key| {
+            has_bind_shadowing_xx_hotkey(
+                &config,
+                #[cfg(feature = "dbus")]
+                global_shortcuts,
+                new_mod_key,
+                key,
+            )
+        });
+
         if config.window_rules != old_config.window_rules {
             window_rules_changed = true;
         }
@@ -2505,6 +2519,15 @@ impl State {
                 if let Err(err) = tx.send_blocking(results) {
                     warn!("error sending grab accelerators result to gnome shell: {err:?}");
                 }
+
+                // GlobalShortcuts binds take priority over xx-hotkey, so we need to inform it about
+                // potential conflicts.
+                let config = self.niri.config.borrow();
+                let global_shortcuts = &self.niri.global_shortcuts_portal_binds;
+                let mod_key = self.backend.mod_key(&config);
+                self.niri.xx_hotkey_state.revoke_bound_by_compositor(|key| {
+                    has_bind_shadowing_xx_hotkey(&config, global_shortcuts, mod_key, key)
+                });
             }
             ShellToNiri::UngrabAccelerators {
                 actions,
@@ -2787,6 +2810,11 @@ impl Niri {
         let mutter_x11_interop_state =
             MutterX11InteropManagerState::new::<State, _>(&display_handle, move |_| true);
 
+        // We don't have any user consent dialog for xx-hotkey-v1 for now, so don't let sandboxed
+        // clients access it. Otherwise they can overwrite a lot of commonly used keys like Ctrl+X.
+        let xx_hotkey_state =
+            XxHotkeyManagerState::new::<State, _>(&display_handle, client_is_unrestricted);
+
         #[cfg(test)]
         let single_pixel_buffer_state = SinglePixelBufferState::new::<State>(&display_handle);
 
@@ -3022,6 +3050,7 @@ impl Niri {
             gamma_control_manager_state,
             activation_state,
             mutter_x11_interop_state,
+            xx_hotkey_state,
             #[cfg(test)]
             single_pixel_buffer_state,
 
@@ -3122,6 +3151,7 @@ impl Niri {
             primary_selection_disabled: config.clipboard.disable_primary,
             restricted,
             credentials_unknown,
+            xx_hotkey_serial: Default::default(),
         });
 
         if let Err(err) = self.display_handle.insert_client(client, data) {
@@ -7959,11 +7989,41 @@ pub struct ClientState {
     pub restricted: bool,
     /// We cannot retrieve this client's socket credentials.
     pub credentials_unknown: bool,
+    /// Serial and deadline for xdg-activation tokens minting from xx-hotkey.
+    pub xx_hotkey_serial: Mutex<Option<(Serial, Instant)>>,
 }
 
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+impl ClientState {
+    pub fn can_create_xx_hotkey_activation_token(&self, serial: Serial) -> bool {
+        let mut guard = self.xx_hotkey_serial.lock().unwrap();
+        if let Some((first_serial, deadline)) = *guard {
+            // Check for expiration.
+            if deadline <= Instant::now() {
+                *guard = None;
+                return false;
+            }
+
+            serial.is_no_older_than(&first_serial)
+        } else {
+            false
+        }
+    }
+
+    pub fn store_xx_hotkey_serial(&self, serial: Serial) {
+        let now = Instant::now();
+        let mut guard = self.xx_hotkey_serial.lock().unwrap();
+        let first_serial = match *guard {
+            // Keep the previous serial if the deadline had not passed yet.
+            Some((first_serial, deadline)) if now < deadline => first_serial,
+            _ => serial,
+        };
+        *guard = Some((first_serial, now + XDG_ACTIVATION_TOKEN_TIMEOUT));
+    }
 }
 
 fn scale_relocate_crop<E: Element>(

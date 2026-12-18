@@ -70,9 +70,10 @@ use smithay::wayland::xdg_activation::{
 
 pub use crate::handlers::xdg_shell::KdeDecorationsModeState;
 use crate::input::click_grab::ClickGrab;
+use crate::input::has_bind_shadowing_xx_hotkey;
 use crate::layout::workspace::WorkspaceId;
 use crate::layout::{ActivateWindow, LayoutElement};
-use crate::niri::{DndIcon, NewClient, State};
+use crate::niri::{ClientState, DndIcon, NewClient, State};
 use crate::protocols::ext_workspace::{self, ExtWorkspaceHandler, ExtWorkspaceManagerState};
 use crate::protocols::foreign_toplevel::{
     self, ForeignToplevelHandler, ForeignToplevelManagerState,
@@ -81,6 +82,7 @@ use crate::protocols::gamma_control::{GammaControlHandler, GammaControlManagerSt
 use crate::protocols::mutter_x11_interop::MutterX11InteropHandler;
 use crate::protocols::output_management::{OutputManagementHandler, OutputManagementManagerState};
 use crate::protocols::screencopy::{Screencopy, ScreencopyHandler, ScreencopyManagerState};
+use crate::protocols::xx_hotkey::{XxHotkeyHandler, XxHotkeyManagerState};
 use crate::utils::{output_size, send_scale_transform};
 
 pub const XDG_ACTIVATION_TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -788,6 +790,20 @@ impl XdgActivationHandler for State {
             return true;
         }
 
+        // Check xx-hotkey serials that don't require an enter.
+        let Some(client_id) = data.client_id else {
+            return false;
+        };
+        let dh = &self.niri.display_handle;
+        let Ok(data) = dh.backend_handle().get_client_data(client_id) else {
+            return false;
+        };
+        let data = data.downcast_ref::<ClientState>().unwrap();
+
+        if data.can_create_xx_hotkey_activation_token(serial) {
+            return true;
+        }
+
         false
     }
 
@@ -845,3 +861,23 @@ impl OutputManagementHandler for State {
 }
 
 impl MutterX11InteropHandler for State {}
+
+impl XxHotkeyHandler for State {
+    fn xx_hotkey_manager_state(&mut self) -> &mut XxHotkeyManagerState {
+        &mut self.niri.xx_hotkey_state
+    }
+
+    fn is_bound_by_compositor(&self, key: niri_config::Key) -> bool {
+        let config = self.niri.config.borrow();
+        #[cfg(feature = "dbus")]
+        let global_shortcuts = &self.niri.global_shortcuts_portal_binds;
+        let mod_key = self.backend.mod_key(&config);
+        has_bind_shadowing_xx_hotkey(
+            &config,
+            #[cfg(feature = "dbus")]
+            global_shortcuts,
+            mod_key,
+            key,
+        )
+    }
+}
