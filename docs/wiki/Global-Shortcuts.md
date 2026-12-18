@@ -42,5 +42,11 @@ No special setup is necessary and there's no confirmation dialog.
 > Since niri doesn't currently have any confirmation for xx-hotkey-v1, this protocol is not exposed to sandboxed clients (such as Flatpak apps).
 > Those apps should use the global shortcuts portal instead.
 
+<video controls src="https://github.com/user-attachments/assets/fd93d928-4572-4b90-8b9d-395af0c1a1b4">
+
+https://github.com/user-attachments/assets/fd93d928-4572-4b90-8b9d-395af0c1a1b4
+
+</video>
+
 [xx-hotkey-v1]: https://wayland.app/protocols/xx-hotkey-v1
 [Dux Modular Shell]: https://duxlabs.dev/
