@@ -1,10 +1,14 @@
 use niri_config::utils::MergeWith as _;
 use niri_config::{
-    Screenshot, ScreenshotBackground, ScreenshotPadding, WindowCapture, WindowScreenshotRule,
+    CornerRadius, Screenshot, ScreenshotBackground, ScreenshotPadding, WindowCapture,
+    WindowScreenshotRule,
 };
+use smithay::backend::renderer::gles::Uniform;
 
 use super::*;
 use crate::layout::LayoutElementRenderElement;
+use crate::render_helpers::shader_element::ShaderRenderElement;
+use crate::render_helpers::shaders::{ProgramType, Shaders};
 use crate::render_helpers::shadow::ShadowRenderElement;
 
 impl Niri {
@@ -167,22 +171,38 @@ impl Niri {
             XrayPos::default(),
             &mut |elem| window_elements.push(elem.into()),
         );
+        let popup_count = window_elements.len();
         mapped.render_normal(ctx.r(), win_loc, scale, alpha, &mut |elem| {
-            if resolved.include_shadows {
+            if resolved.include_shadows && !resolved.clip_to_geometry {
                 window_elements.push(elem.into());
             } else if let Some(elem) = CropRenderElement::from_element(elem, scale, win_geo_phys) {
                 window_elements.push(elem.into());
             }
         });
 
+        let radius = mapped
+            .geometry_corner_radius()
+            .fit_to(win_size.w as f32, win_size.h as f32);
+        let round_window = resolved.clip_to_geometry
+            && mapped.sizing_mode().is_normal()
+            && radius != CornerRadius::default();
+
         let mut backdrop = Vec::new();
+        let mut interior_shadow = Vec::new();
         self.render_screenshot_shadow(ctx.renderer, mapped, win_loc, resolved, &mut |elem| {
+            // The rounded mask separates the padding from the window. A translucent
+            // fill still needs the shadow on the window side of that mask.
+            if round_window && matches!(resolved.window_background, ScreenshotBackground::Color(c) if c.a > 0. && c.a < 1.) {
+                interior_shadow.push(WindowScreenshotRenderElement::from(elem.clone()));
+            }
             backdrop.push(elem.into());
         });
         let base_geo = encompassing_geo(scale, window_elements.iter().chain(backdrop.iter()));
         let canvas = screenshot_canvas(base_geo, resolved.padding, scale)?;
         let padding = if resolved.padding_background == ScreenshotBackground::Transparent {
             Vec::new()
+        } else if round_window {
+            vec![canvas]
         } else {
             canvas.subtract_rects([win_geo_phys])
         };
@@ -227,8 +247,26 @@ impl Niri {
         }
 
         let mut elements = pointer_elements;
-        elements.extend(window_elements);
-        elements.extend(backdrop);
+        if round_window {
+            let mut contents = window_elements.split_off(popup_count);
+            contents.extend(interior_shadow);
+            elements.extend(window_elements);
+            elements.push(
+                rounded_capture(
+                    ctx.renderer,
+                    canvas,
+                    win_geo_phys,
+                    scale,
+                    radius,
+                    &contents,
+                    &backdrop,
+                )?
+                .into(),
+            );
+        } else {
+            elements.extend(window_elements);
+            elements.extend(backdrop);
+        }
 
         let elements = elements.iter().rev().map(|elem| {
             RelocateRenderElement::from_element(elem, canvas.loc.upscale(-1), Relocate::Relative)
@@ -315,12 +353,76 @@ fn push_background<'a>(
     }
 }
 
+fn rounded_capture(
+    renderer: &mut GlesRenderer,
+    canvas: Rectangle<i32, Physical>,
+    window: Rectangle<i32, Physical>,
+    scale: Scale<f64>,
+    radius: CornerRadius,
+    contents: &[WindowScreenshotRenderElement<'_>],
+    backdrop: &[WindowScreenshotRenderElement<'_>],
+) -> anyhow::Result<ShaderRenderElement> {
+    ensure!(
+        Shaders::get(renderer)
+            .program(ProgramType::Screenshot)
+            .is_some(),
+        "screenshot shader unavailable"
+    );
+    let mut render = |rect: Rectangle<i32, Physical>,
+                      elements: &[WindowScreenshotRenderElement<'_>]| {
+        let elements = elements.iter().rev().map(|elem| {
+            RelocateRenderElement::from_element(elem, rect.loc.upscale(-1), Relocate::Relative)
+        });
+        render_to_texture(
+            renderer,
+            rect.size,
+            scale,
+            Transform::Normal,
+            Fourcc::Abgr8888,
+            elements,
+        )
+        .map(|(tex, _)| tex)
+    };
+    check_capture_size(window.size)?;
+    let window_tex = render(window, contents)?;
+    let background = if backdrop.is_empty() {
+        Rectangle::from_size(Size::from((1, 1)))
+    } else {
+        canvas
+    };
+    let background_tex = render(background, backdrop)?;
+    let pos = window.loc - canvas.loc;
+    let size = window.size;
+    let canvas = canvas.to_f64().to_logical(scale);
+    Ok(ShaderRenderElement::new(
+        ProgramType::Screenshot,
+        canvas.size,
+        None,
+        scale.x as f32,
+        1.,
+        Rc::new([
+            Uniform::new(
+                "window_rect",
+                (pos.x as f32, pos.y as f32, size.w as f32, size.h as f32),
+            ),
+            Uniform::new("corner_radius", <[f32; 4]>::from(radius)),
+        ]),
+        HashMap::from([
+            (String::from("window_tex"), window_tex),
+            (String::from("background_tex"), background_tex),
+        ]),
+        Kind::Unspecified,
+    )
+    .with_location(canvas.loc))
+}
+
 smithay::backend::renderer::element::render_elements! {
     WindowScreenshotRenderElement<='a, GlesRenderer>;
     Layout = LayoutElementRenderElement<GlesRenderer>,
     ClippedWindow = CropRenderElement<LayoutElementRenderElement<GlesRenderer>>,
     Pointer = RelocateRenderElement<PointerRenderElements<GlesRenderer>>,
     Shadow = ShadowRenderElement,
+    Rounded = ShaderRenderElement,
     SolidColor = SolidColorRenderElement,
     Desktop = CropRenderElement<&'a DesktopElement>,
 }

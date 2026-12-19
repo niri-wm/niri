@@ -311,6 +311,8 @@ pub enum Action {
         path: Option<String>,
 
         /// Include shadows drawn by niri and the application.
+        ///
+        /// With --clip-to-geometry, only the shadow drawn by niri is kept.
         #[cfg_attr(
             feature = "clap",
             arg(
@@ -321,6 +323,18 @@ pub enum Action {
             )
         )]
         include_shadows: Option<bool>,
+
+        /// Clip the window to its geometry using its configured corner radius.
+        #[cfg_attr(
+            feature = "clap",
+            arg(
+                long,
+                num_args = 0..=1,
+                default_missing_value = "true",
+                action = clap::ArgAction::Set
+            )
+        )]
+        clip_to_geometry: Option<bool>,
 
         /// Background to draw behind the window.
         ///

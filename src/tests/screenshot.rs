@@ -141,6 +141,128 @@ fn client_shadow_is_cropped_without_cropping_the_popup() {
     assert_eq!(pixel(99, 50), &[255, 0, 0, 255]);
     assert_eq!(pixel(110, 50), &[0, 0, 0, 0]);
     assert_eq!(pixel(110, 10), &[0, 255, 0, 255]);
+
+    let (size, cropped) = capture(
+        &mut f,
+        WindowScreenshotRule {
+            clip_to_geometry: Some(true),
+            ..with_shadows
+        },
+    )
+    .unwrap();
+    assert_eq!(size, Size::from((120, 100)));
+    let pixels = cropped.as_chunks::<4>().0;
+    assert_eq!(pixels[0], [0; 4]);
+    assert_eq!(pixels[50 * 120 + 50], [255, 0, 0, 255]);
+    assert_eq!(pixels[10 * 120 + 110], [0, 255, 0, 255]);
+}
+
+#[test]
+fn capture_rounds_the_background_only_when_requested() {
+    let mut f = set_up(
+        Config::parse_mem(
+            r#"
+        window-rule {
+            geometry-corner-radius 16
+            clip-to-geometry true
+            screenshot { clip-to-geometry true; }
+        }
+    "#,
+        )
+        .unwrap(),
+    );
+    f.niri_complete_animations();
+    for bg in [ScreenshotBackground::Desktop, "#abcdef".parse().unwrap()] {
+        let rule = WindowScreenshotRule {
+            window_background: Some(bg),
+            ..Default::default()
+        };
+        let (size, rounded) = capture(&mut f, rule).unwrap();
+        assert_eq!(size, Size::from((100, 100)));
+        let (_, square) = capture(
+            &mut f,
+            WindowScreenshotRule {
+                clip_to_geometry: Some(false),
+                ..rule
+            },
+        )
+        .unwrap();
+        for i in [0, 99, 9900, 9999] {
+            assert_eq!(rounded[i * 4 + 3], 0);
+            assert_eq!(square[i * 4 + 3], 255);
+        }
+        let (_, padded) = capture(
+            &mut f,
+            WindowScreenshotRule {
+                padding_background: Some("#ff0000".parse().unwrap()),
+                padding: Some("4.".parse().unwrap()),
+                ..rule
+            },
+        )
+        .unwrap();
+        assert_eq!(padded.as_chunks::<4>().0[4 * 108 + 4], [255, 0, 0, 255]);
+        let center = 4 * 5050;
+        assert_eq!(rounded[center + 3], 255);
+        assert_eq!(&rounded[center..center + 4], &square[center..center + 4]);
+    }
+}
+
+#[test]
+fn rounded_padding_fills_corners_without_showing_through_the_window() {
+    let mut f = set_up(Config::parse_mem("window-rule { geometry-corner-radius 16; }").unwrap());
+    f.niri_complete_animations();
+    for (background, alpha) in [("transparent", 0), ("#00000080", 128)] {
+        for padding in ["#ff0000", "desktop"] {
+            let rule = WindowScreenshotRule {
+                window_background: Some(background.parse().unwrap()),
+                clip_to_geometry: Some(true),
+                padding: Some("4.".parse().unwrap()),
+                padding_background: Some(padding.parse().unwrap()),
+                ..Default::default()
+            };
+            let (size, pixels) = capture(&mut f, rule).unwrap();
+            assert_eq!(size, Size::from((108, 108)));
+            let pixels = pixels.as_chunks::<4>().0;
+            assert_eq!(pixels[0][3], 255);
+            for y in [4, 103] {
+                for x in [4, 103] {
+                    assert_eq!(pixels[y * 108 + x], pixels[0], "{background} / {padding}");
+                }
+            }
+            assert_eq!(pixels[54 * 108 + 54][3], alpha);
+        }
+    }
+}
+
+#[test]
+fn rounded_capture_keeps_opaque_edges_at_fractional_scale() {
+    let mut f = set_up(
+        Config::parse_mem(
+            r#"
+        output "headless-1" { scale 1.25; }
+        window-rule { geometry-corner-radius 16; }
+    "#,
+        )
+        .unwrap(),
+    );
+    f.niri_complete_animations();
+    let (size, pixels) = capture(
+        &mut f,
+        WindowScreenshotRule {
+            window_background: Some("#0000ff".parse().unwrap()),
+            padding_background: Some("#ff0000".parse().unwrap()),
+            clip_to_geometry: Some(true),
+            padding: Some("4.".parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(size, Size::from((135, 135)));
+    let pixels = pixels.as_chunks::<4>().0;
+    assert!(pixels.iter().all(|p| p[3] == 255));
+    assert_eq!(pixels[5 * 135 + 5], [255, 0, 0, 255]);
+    assert_eq!(pixels[5 * 135 + 67], [0, 0, 255, 255]);
+    assert!(pixels.iter().any(|p| p[0] > 0 && p[2] > 0));
 }
 
 #[test]
@@ -469,6 +591,7 @@ fn ipc_waits_for_screenshot_writes_and_reports_failures() {
                     padding: None,
                     padding_background: None,
                     include_shadows: None,
+                    clip_to_geometry: None,
                 }
             } else {
                 Action::ScreenshotScreen {
@@ -566,6 +689,7 @@ fn hidden_workspace_has_no_wallpaper_crop() {
         padding: None,
         padding_background: None,
         include_shadows: None,
+        clip_to_geometry: None,
     };
     let error = ipc_action(&mut f, action).unwrap_err();
     assert_eq!(error, "cannot locate the window in its desktop wallpaper");
@@ -608,6 +732,46 @@ fn saved_png_uses_straight_alpha() {
     assert_eq!(&pixels[..4], &[255, 0, 0, 128]);
     let center = 4 * (51 * 102 + 51);
     assert_eq!(&pixels[center..center + 4], &[0, 0, 255, 255]);
+}
+
+#[test]
+fn rounding_preserves_shadow_under_translucent_background() {
+    let mut f = set_up(
+        Config::parse_mem(
+            r##"
+        layout { shadow { on; color "#00000080"; softness 0; spread 4; }; }
+        window-rule { geometry-corner-radius 16; }
+    "##,
+        )
+        .unwrap(),
+    );
+    f.niri_complete_animations();
+    for padding in [0., 8.] {
+        for clip in [false, true] {
+            let (size, pixels) = capture(
+                &mut f,
+                WindowScreenshotRule {
+                    include_shadows: Some(true),
+                    window_background: Some("#ff000080".parse().unwrap()),
+                    padding: Some(ScreenshotPadding {
+                        top: padding,
+                        right: padding,
+                        bottom: padding,
+                        left: padding,
+                    }),
+                    padding_background: Some("#ffffff".parse().unwrap()),
+                    clip_to_geometry: Some(clip),
+                },
+            )
+            .unwrap();
+            let center = (size.h / 2 * size.w + size.w / 2) as usize;
+            assert_eq!(
+                pixels.as_chunks::<4>().0[center],
+                [128, 0, 0, 192],
+                "clip={clip}, padding={padding}"
+            );
+        }
+    }
 }
 
 #[test]
