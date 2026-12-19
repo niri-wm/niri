@@ -14,6 +14,7 @@ pub struct Shaders {
     pub border: Option<ShaderProgram>,
     pub shadow: Option<ShaderProgram>,
     pub clipped_surface: Option<GlesTexProgram>,
+    screenshot: Option<ShaderProgram>,
     pub postprocess_and_clip: Option<GlesTexProgram>,
     pub resize: Option<ShaderProgram>,
     pub gradient_fade: Option<GlesTexProgram>,
@@ -27,6 +28,7 @@ pub struct Shaders {
 pub enum ProgramType {
     Border,
     Shadow,
+    Screenshot,
     Resize,
     Close,
     Open,
@@ -126,6 +128,21 @@ impl Shaders {
             })
             .ok();
 
+        let screenshot = ShaderProgram::compile(
+            renderer,
+            concat!(
+                include_str!("screenshot.frag"),
+                include_str!("rounding_alpha.frag")
+            ),
+            &[
+                UniformName::new("window_rect", UniformType::_4f),
+                UniformName::new("corner_radius", UniformType::_4f),
+            ],
+            &["window_tex", "background_tex"],
+        )
+        .map_err(|err| warn!("error compiling screenshot shader: {err:?}"))
+        .ok();
+
         let resize = compile_resize_program(renderer, include_str!("resize.frag"))
             .map_err(|err| {
                 warn!("error compiling resize shader: {err:?}");
@@ -152,6 +169,7 @@ impl Shaders {
             border,
             shadow,
             clipped_surface,
+            screenshot,
             postprocess_and_clip,
             resize,
             gradient_fade,
@@ -200,6 +218,7 @@ impl Shaders {
         match program {
             ProgramType::Border => self.border.clone(),
             ProgramType::Shadow => self.shadow.clone(),
+            ProgramType::Screenshot => self.screenshot.clone(),
             ProgramType::Resize => self
                 .custom_resize
                 .borrow()

@@ -2030,6 +2030,7 @@ mod tests {
             screenshot: Screenshot {
                 window_background: Transparent,
                 include_shadows: false,
+                clip_to_geometry: false,
                 padding: ScreenshotPadding {
                     top: 0.0,
                     right: 0.0,
@@ -2408,6 +2409,7 @@ mod tests {
                     screenshot: WindowScreenshotRule {
                         window_background: None,
                         include_shadows: None,
+                        clip_to_geometry: None,
                         padding: None,
                         padding_background: None,
                     },

@@ -110,6 +110,8 @@ pub struct WindowScreenshotRule {
     pub window_background: Option<ScreenshotBackground>,
     #[knuffel(child, unwrap(argument))]
     pub include_shadows: Option<bool>,
+    #[knuffel(child, unwrap(argument))]
+    pub clip_to_geometry: Option<bool>,
     #[knuffel(child)]
     pub padding: Option<ScreenshotPadding>,
     #[knuffel(child, unwrap(argument))]
@@ -122,6 +124,7 @@ impl MergeWith<Self> for WindowScreenshotRule {
             (self, part),
             window_background,
             include_shadows,
+            clip_to_geometry,
             padding,
             padding_background,
         );

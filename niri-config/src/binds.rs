@@ -636,12 +636,14 @@ impl TryFrom<niri_ipc::Action> for Action {
                 send_notification,
                 path,
                 include_shadows,
+                clip_to_geometry,
                 window_background,
                 padding,
                 padding_background,
             } => {
                 let style = crate::WindowScreenshotRule {
                     include_shadows,
+                    clip_to_geometry,
                     window_background: window_background.as_deref().map(str::parse).transpose()?,
                     padding: padding.as_deref().map(str::parse).transpose()?,
                     padding_background: padding_background
