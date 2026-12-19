@@ -245,8 +245,10 @@ pub struct WindowCapture {
     // Only IPC can supply a path or window ID.
     pub path: Option<String>,
     pub id: Option<u64>,
+    #[knuffel(property)]
+    pub(super) style: Option<String>,
     #[knuffel(flatten(child))]
-    pub style: crate::WindowScreenshotRule,
+    pub(super) overrides: crate::WindowScreenshotRule,
 }
 
 // Remember to add new actions to the CLI enum too.
@@ -287,7 +289,7 @@ pub enum Action {
         // Path; not settable from knuffel
         Option<String>,
     ),
-    ScreenshotWindow(WindowCapture),
+    ScreenshotWindow(Box<WindowCapture>),
     ToggleKeyboardShortcutsInhibit,
     CloseWindow,
     #[knuffel(skip)]
@@ -635,6 +637,7 @@ impl TryFrom<niri_ipc::Action> for Action {
                 show_pointer,
                 send_notification,
                 path,
+                style,
                 include_shadows,
                 clip_to_geometry,
                 window_background,
@@ -642,7 +645,7 @@ impl TryFrom<niri_ipc::Action> for Action {
                 padding_background,
                 blur,
             } => {
-                let style = crate::WindowScreenshotRule {
+                let overrides = crate::WindowScreenshotRule {
                     blur: blur.map(TryInto::try_into).transpose()?,
                     include_shadows,
                     clip_to_geometry,
@@ -653,13 +656,14 @@ impl TryFrom<niri_ipc::Action> for Action {
                         .map(str::parse)
                         .transpose()?,
                 };
-                Self::ScreenshotWindow(WindowCapture {
+                Self::ScreenshotWindow(Box::new(WindowCapture {
                     write_to_disk,
                     show_pointer,
                     path,
                     id,
                     style,
-                })
+                    overrides,
+                }))
             }
             niri_ipc::Action::ToggleKeyboardShortcutsInhibit {} => {
                 Self::ToggleKeyboardShortcutsInhibit

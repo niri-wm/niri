@@ -14,7 +14,8 @@
 extern crate tracing;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Write as _;
@@ -58,8 +59,8 @@ pub use crate::misc::*;
 pub use crate::output::{Output, OutputName, Outputs, Position, Vrr};
 use crate::recent_windows::RecentWindowsPart;
 pub use crate::recent_windows::{MruDirection, MruFilter, MruPreviews, MruScope, RecentWindows};
-use crate::screenshot::ScreenshotPart;
 pub use crate::screenshot::{Screenshot, ScreenshotBackground, ScreenshotPadding};
+use crate::screenshot::{ScreenshotPart, ScreenshotStyle};
 pub use crate::utils::FloatOrInt;
 use crate::utils::{expand_home_path, Flag, MergeWith as _};
 pub use crate::window_rule::{
@@ -81,6 +82,7 @@ pub struct Config {
     pub cursor: Cursor,
     pub screenshot_path: ScreenshotPath,
     pub screenshot: Screenshot,
+    screenshot_styles: BTreeMap<String, WindowScreenshotRule>,
     pub clipboard: Clipboard,
     pub hotkey_overlay: HotkeyOverlay,
     pub config_notification: ConfigNotification,
@@ -171,6 +173,7 @@ where
                 "output"
                     | "spawn-at-startup"
                     | "spawn-sh-at-startup"
+                    | "screenshot-style"
                     | "window-rule"
                     | "layer-rule"
                     | "workspace"
@@ -220,6 +223,26 @@ where
                 }
                 "spawn-at-startup" => m_push!(spawn_at_startup),
                 "spawn-sh-at-startup" => m_push!(spawn_sh_at_startup),
+                "screenshot-style" => {
+                    let style = ScreenshotStyle::decode_node(node, ctx)?;
+                    let name = &node.arguments[0].literal;
+                    if style.name.trim().is_empty() {
+                        ctx.emit_error(DecodeError::conversion(
+                            name,
+                            "screenshot style name cannot be empty",
+                        ));
+                        continue;
+                    }
+                    match config.borrow_mut().screenshot_styles.entry(style.name) {
+                        Entry::Vacant(slot) => {
+                            slot.insert(style.options);
+                        }
+                        Entry::Occupied(slot) => ctx.emit_error(DecodeError::conversion(
+                            name,
+                            format!("duplicate screenshot style {:?}", slot.key()),
+                        )),
+                    }
+                }
                 "window-rule" => m_push!(window_rules),
                 "layer-rule" => m_push!(layer_rules),
                 "workspace" => m_push!(workspaces),
@@ -462,6 +485,20 @@ where
                         "node",
                         format!("unexpected node `{}`", name.escape_default()),
                     ));
+                }
+            }
+        }
+
+        // A style may be defined after its binding or in another included file.
+        if recursion == 0 {
+            let config = config.borrow();
+            for bind in &config.binds.0 {
+                for action in [bind.press_action(), bind.release_action()] {
+                    if let Some(Action::ScreenshotWindow(capture)) = action {
+                        if let Err(err) = capture.resolve_style(&config) {
+                            ctx.emit_error(DecodeError::Custom(err.into()));
+                        }
+                    }
                 }
             }
         }
@@ -787,6 +824,30 @@ mod tests {
         assert!(
             err.contains(message),
             "expected {message:?} in parse error:\n{err}"
+        );
+    }
+
+    #[test]
+    fn screenshot_style_errors() {
+        assert_parse_error(
+            r#"screenshot-style "  ""#,
+            "screenshot style name cannot be empty",
+        );
+        assert_parse_error(
+            r#"screenshot-style "a"; screenshot-style "a""#,
+            "duplicate screenshot style",
+        );
+        assert_parse_error(
+            r#"binds { Alt+Print { screenshot-window style="missing"; }; }"#,
+            "unknown screenshot style",
+        );
+        assert_parse_error(
+            r#"binds { Alt+Print { release { screenshot-window style="missing"; }; }; }"#,
+            "unknown screenshot style",
+        );
+        assert_parse_error(
+            r#"screenshot-style "a" { path "file.png"; }"#,
+            "unexpected node",
         );
     }
 
@@ -2047,6 +2108,7 @@ mod tests {
                     saturation: None,
                 },
             },
+            screenshot_styles: {},
             clipboard: Clipboard {
                 disable_primary: true,
             },

@@ -95,13 +95,11 @@ impl Niri {
         mapped: &Mapped,
         capture: WindowCapture,
     ) -> anyhow::Result<Option<ScreenshotWrite>> {
-        let (size, pixels) = self.render_window_screenshot(
-            renderer,
-            output,
-            mapped,
-            capture.show_pointer,
-            capture.style,
-        )?;
+        let options = capture
+            .resolve_style(&self.config.borrow())
+            .map_err(anyhow::Error::msg)?;
+        let (size, pixels) =
+            self.render_window_screenshot(renderer, output, mapped, capture.show_pointer, options)?;
         self.save_screenshot(size, pixels, capture.write_to_disk, capture.path)
             .context("error saving screenshot")
     }

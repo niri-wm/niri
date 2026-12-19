@@ -342,6 +342,12 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set))]
         path: Option<String>,
 
+        /// Use a named screenshot style from the config.
+        ///
+        /// Explicit options override the style for this capture.
+        #[cfg_attr(feature = "clap", arg(long))]
+        style: Option<String>,
+
         /// Include shadows drawn by niri and the application.
         ///
         /// With --clip-to-geometry, only the shadow drawn by niri is kept.
