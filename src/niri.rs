@@ -2923,6 +2923,25 @@ impl Niri {
                     });
                 })
                 .unwrap();
+
+            // Also create a restricted Wayland socket for easy binding into sandboxes and such.
+            let mut restricted_name = socket_name.to_str().unwrap().to_owned();
+            restricted_name.push_str("-restricted");
+            match ListeningSocketSource::with_name(&restricted_name) {
+                Ok(restricted) => {
+                    event_loop
+                        .insert_source(restricted, move |client, _, state| {
+                            state.niri.insert_client(NewClient {
+                                client,
+                                restricted: true,
+                                credentials_unknown: false,
+                            });
+                        })
+                        .unwrap();
+                }
+                Err(err) => warn!("error creating a restricted socket: {err:?}"),
+            }
+
             socket_name
         });
 

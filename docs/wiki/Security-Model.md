@@ -47,6 +47,17 @@ One sandbox that satisfies all of these criteria is the [Flatpak](https://flatpa
 
 Importantly, filtering just the Wayland socket (and leaving, for example, unrestricted D-Bus access) is **not enough** to prevent untrusted clients from doing bad things.
 
+> [!TIP]
+>
+> <sup>Since: next release</sup>
+> Niri automatically creates a filtered Wayland socket with the `-restricted` suffix.
+> For example, when the normal socket is `wayland-1`, the restricted one is called `wayland-1-restricted`.
+>
+> You can use this socket instead of the normal one in handcrafted sandboxes, or to test-run tools like so:
+> ```
+> $ WAYLAND_DISPLAY=$WAYLAND_DISPLAY-restricted wayland-info
+> ```
+
 ## Lock screen
 
 When the session is locked via [ext-session-lock](https://wayland.app/protocols/ext-session-lock-v1), most actions (keybindings) are automatically disabled.
