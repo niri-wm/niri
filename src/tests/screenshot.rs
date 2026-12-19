@@ -590,6 +590,7 @@ fn ipc_waits_for_screenshot_writes_and_reports_failures() {
                     window_background: None,
                     padding: None,
                     padding_background: None,
+                    blur: None,
                     include_shadows: None,
                     clip_to_geometry: None,
                 }
@@ -688,6 +689,7 @@ fn hidden_workspace_has_no_wallpaper_crop() {
         window_background: Some("desktop".into()),
         padding: None,
         padding_background: None,
+        blur: None,
         include_shadows: None,
         clip_to_geometry: None,
     };
@@ -751,6 +753,7 @@ fn rounding_preserves_shadow_under_translucent_background() {
             let (size, pixels) = capture(
                 &mut f,
                 WindowScreenshotRule {
+                    blur: None,
                     include_shadows: Some(true),
                     window_background: Some("#ff000080".parse().unwrap()),
                     padding: Some(ScreenshotPadding {
@@ -888,6 +891,111 @@ fn desktop_capture_blurs_only_the_window_background() {
         } else {
             assert_eq!(blurred, sharp);
         }
+    }
+}
+
+#[test]
+fn screenshot_blur_is_local_to_the_capture() {
+    let config = Config::parse_mem(
+        r##"
+        layout { background-color "#000000"; }
+        blur { off; }
+        window-rule { background-effect { blur false; noise 0.3; saturation 0; }; }
+        screenshot {
+            window-background "desktop"
+            blur { on; passes 1; offset 1; noise 0; saturation 1; }
+        }
+        window-rule { screenshot { blur { off; }; }; }
+        window-rule { screenshot { blur { passes 3; }; }; }
+        binds {
+            Mod+Print { screenshot-window { blur { on; }; }; }
+        }
+    "##,
+    )
+    .unwrap();
+    let Some(niri_config::Action::ScreenshotWindow(bind)) = config.binds.0[0].press_action() else {
+        unreachable!()
+    };
+    let style = bind.style;
+    let mut f = set_up(config);
+    paint_wallpaper(
+        &mut f,
+        "test-wallpaper",
+        (70, 1080),
+        [u32::MAX, 0, 0, u32::MAX],
+    );
+
+    let (size, sharp) = capture(&mut f, WindowScreenshotRule::default()).unwrap();
+    let width = size.w as usize;
+    let middle = width * (size.h as usize / 2);
+    let transition_width = |pixels: &[u8]| {
+        pixels.as_chunks::<4>().0[middle..middle + width]
+            .iter()
+            .filter(|pixel| (1..255).contains(&pixel[0]))
+            .count()
+    };
+    assert_eq!(transition_width(&sharp), 0);
+    assert_eq!(&sharp[..4], &[255, 0, 0, 255]);
+    assert_eq!(&sharp[4 * width - 4..4 * width], &[0, 0, 0, 255]);
+
+    let (_, blurred) = capture(&mut f, style).unwrap();
+    let mut weak = style;
+    weak.blur.as_mut().unwrap().passes = Some(1);
+    let (_, weak) = capture(&mut f, weak).unwrap();
+    assert!(transition_width(&weak) > 0);
+    assert!(transition_width(&blurred) > transition_width(&weak));
+    assert_eq!(&blurred[..4], &[255, 0, 0, 255]);
+
+    let (_, after) = capture(&mut f, WindowScreenshotRule::default()).unwrap();
+    assert_eq!(after, sharp);
+}
+
+#[test]
+fn blur_parameters_alone_keep_unblurred_window_effects() {
+    let config = Config::parse_mem(
+        r##"
+        layout { background-color "#ff0000"; }
+        window-rule { background-effect { blur false; saturation 0; }; }
+        screenshot { window-background "desktop"; blur { saturation 1; }; }
+    "##,
+    )
+    .unwrap();
+    let mut f = set_up(config);
+    let (_, pixels) = capture(&mut f, WindowScreenshotRule::default()).unwrap();
+    assert_eq!(&pixels[..4], &[54, 54, 54, 255]);
+}
+
+#[test]
+fn screenshot_blur_cli_overrides_only_requested_fields() {
+    use clap::Parser as _;
+    use niri_config::FloatOrInt;
+    use niri_ipc::Action;
+
+    let parse = |args: &[&str]| {
+        Action::try_parse_from(
+            ["action", "screenshot-window"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+    };
+    let action = parse(&["--blur-offset", "2.5", "--blur-noise", "0"]).unwrap();
+    let niri_config::Action::ScreenshotWindow(capture) = action.try_into().unwrap() else {
+        unreachable!()
+    };
+    let blur = capture.style.blur.unwrap();
+    assert!(!blur.on && !blur.off);
+    assert_eq!(blur.passes, None);
+    assert_eq!(blur.offset, Some(FloatOrInt(2.5)));
+    assert_eq!(blur.noise, Some(FloatOrInt(0.)));
+    assert_eq!(blur.saturation, None);
+
+    assert!(parse(&["--blur-noise", "NaN"]).is_err());
+    for args in [
+        ["--blur-offset", "101"],
+        ["--blur-noise", "1001"],
+        ["--blur-saturation", "1001"],
+    ] {
+        assert!(niri_config::Action::try_from(parse(&args).unwrap()).is_err());
     }
 }
 

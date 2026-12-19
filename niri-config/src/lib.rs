@@ -2038,6 +2038,14 @@ mod tests {
                     left: 0.0,
                 },
                 padding_background: Transparent,
+                blur: BlurPart {
+                    off: false,
+                    on: false,
+                    passes: None,
+                    offset: None,
+                    noise: None,
+                    saturation: None,
+                },
             },
             clipboard: Clipboard {
                 disable_primary: true,
@@ -2412,6 +2420,7 @@ mod tests {
                         clip_to_geometry: None,
                         padding: None,
                         padding_background: None,
+                        blur: None,
                     },
                     draw_border_with_background: None,
                     opacity: None,

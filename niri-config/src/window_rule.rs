@@ -2,8 +2,8 @@ use knuffel::errors::DecodeError;
 use niri_ipc::ColumnDisplay;
 
 use crate::appearance::{
-    BackgroundEffect, BackgroundEffectRule, BlockOutFrom, BorderRule, CornerRadius, ShadowRule,
-    TabIndicatorRule,
+    BackgroundEffect, BackgroundEffectRule, BlockOutFrom, BlurPart, BorderRule, CornerRadius,
+    ShadowRule, TabIndicatorRule,
 };
 use crate::layout::DefaultPresetSize;
 use crate::screenshot::{ScreenshotBackground, ScreenshotPadding};
@@ -116,6 +116,8 @@ pub struct WindowScreenshotRule {
     pub padding: Option<ScreenshotPadding>,
     #[knuffel(child, unwrap(argument))]
     pub padding_background: Option<ScreenshotBackground>,
+    #[knuffel(child)]
+    pub blur: Option<BlurPart>,
 }
 
 impl MergeWith<Self> for WindowScreenshotRule {
@@ -128,6 +130,9 @@ impl MergeWith<Self> for WindowScreenshotRule {
             padding,
             padding_background,
         );
+        if let Some(blur) = &part.blur {
+            self.blur.get_or_insert_default().merge_with(blur);
+        }
     }
 }
 

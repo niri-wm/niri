@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use knuffel::errors::DecodeError;
 
-use crate::appearance::Color;
+use crate::appearance::{BlurPart, Color};
 use crate::misc::ScreenshotPath;
 use crate::utils::{FloatOrInt, MergeWith};
 use crate::window_rule::WindowScreenshotRule;
@@ -210,6 +210,7 @@ pub struct Screenshot {
     pub clip_to_geometry: bool,
     pub padding: ScreenshotPadding,
     pub padding_background: ScreenshotBackground,
+    pub blur: BlurPart,
 }
 
 #[derive(knuffel::Decode)]
@@ -230,6 +231,34 @@ impl MergeWith<WindowScreenshotRule> for Screenshot {
             padding,
             padding_background,
         );
+        if let Some(blur) = &rule.blur {
+            self.blur.merge_with(blur);
+        }
+    }
+}
+
+impl TryFrom<niri_ipc::ScreenshotBlur> for BlurPart {
+    type Error = miette::Error;
+
+    fn try_from(blur: niri_ipc::ScreenshotBlur) -> Result<Self, Self::Error> {
+        fn checked<const MAX: i32>(
+            name: &str,
+            value: Option<f64>,
+        ) -> Result<Option<FloatOrInt<0, MAX>>, miette::Error> {
+            if value.is_some_and(|v| !(0.0..=f64::from(MAX)).contains(&v)) {
+                return Err(miette::miette!("{name} must be between 0 and {MAX}"));
+            }
+            Ok(value.map(FloatOrInt))
+        }
+
+        Ok(Self {
+            on: blur.enabled == Some(true),
+            off: blur.enabled == Some(false),
+            passes: blur.passes,
+            offset: checked("blur-offset", blur.offset)?,
+            noise: checked("blur-noise", blur.noise)?,
+            saturation: checked("blur-saturation", blur.saturation)?,
+        })
     }
 }
 
@@ -410,6 +439,7 @@ mod tests {
                     window_background: Some(background.into()),
                     padding: Some(padding.into()),
                     padding_background: Some(outside.into()),
+                    blur: None,
                 };
                 let error = crate::Action::try_from(action).unwrap_err();
                 assert!(error.to_string().contains(message), "{error}");

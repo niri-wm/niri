@@ -183,6 +183,38 @@ pub struct PickedColor {
     pub rgb: [f64; 3],
 }
 
+/// Wallpaper blur overrides for a single window screenshot.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "clap", derive(clap::Args))]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+pub struct ScreenshotBlur {
+    /// Blur the desktop behind the window. Defaults to the window's own setting.
+    #[cfg_attr(feature = "clap", arg(long = "blur", num_args = 0..=1, default_missing_value = "true", action = clap::ArgAction::Set))]
+    pub enabled: Option<bool>,
+    /// Number of blur passes.
+    #[cfg_attr(feature = "clap", arg(long = "blur-passes"))]
+    pub passes: Option<u8>,
+    /// Pixel offset multiplier for each blur pass.
+    #[cfg_attr(feature = "clap", arg(long = "blur-offset", value_parser = parse_finite))]
+    pub offset: Option<f64>,
+    /// Amount of noise added to the blurred wallpaper.
+    #[cfg_attr(feature = "clap", arg(long = "blur-noise", value_parser = parse_finite))]
+    pub noise: Option<f64>,
+    /// Color saturation of the blurred wallpaper.
+    #[cfg_attr(feature = "clap", arg(long = "blur-saturation", value_parser = parse_finite))]
+    pub saturation: Option<f64>,
+}
+
+// JSON would turn a non-finite value into null and silently inherit the setting.
+#[cfg(feature = "clap")]
+fn parse_finite(input: &str) -> Result<f64, String> {
+    let value = input.parse::<f64>().map_err(|err| err.to_string())?;
+    if !value.is_finite() {
+        return Err("expected a finite number".into());
+    }
+    Ok(value)
+}
+
 /// Actions that niri can perform.
 // Variants in this enum should match the spelling of the ones in niri-config. Most, but not all,
 // variants from niri-config should be present here.
@@ -354,6 +386,10 @@ pub enum Action {
         /// Accepts "transparent", "desktop", or a color. The desktop requires a visible workspace.
         #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set))]
         padding_background: Option<String>,
+
+        /// Overrides for the desktop background under the window.
+        #[cfg_attr(feature = "clap", command(flatten))]
+        blur: Option<ScreenshotBlur>,
     },
     /// Enable or disable the keyboard shortcuts inhibitor (if any) for the focused surface.
     ToggleKeyboardShortcutsInhibit {},
