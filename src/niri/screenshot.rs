@@ -204,6 +204,11 @@ impl Niri {
                 ));
             });
         }
+        if resolved.window_background == ScreenshotBackground::Desktop {
+            mapped.render_screenshot_background_effect(ctx.r(), scale.x, &mut |elem| {
+                window_elements.push(LayoutElementRenderElement::from(elem).into());
+            });
+        }
         push_background(
             &mut window_elements,
             resolved.window_background,

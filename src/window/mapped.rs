@@ -296,6 +296,48 @@ enum Suspend {
 }
 
 impl Mapped {
+    pub(crate) fn render_screenshot_background_effect(
+        &self,
+        ctx: RenderCtx<GlesRenderer>,
+        scale: f64,
+        push: &mut dyn FnMut(BackgroundEffectElement),
+    ) {
+        use crate::handlers::background_effect::get_cached_blur_region;
+        use crate::utils::region::TransformedRegion;
+
+        if ctx.target.should_block_out(self.rules.block_out_from) {
+            return;
+        }
+
+        let region = with_states(self.toplevel().wl_surface(), get_cached_blur_region);
+        if region.as_ref().is_some_and(|rects| rects.is_empty()) {
+            return;
+        }
+
+        // The capture already contains only wallpaper behind the window, even for xray.
+        let mut rule = self.rules.background_effect;
+        rule.xray = Some(false);
+        // The final capture clips the window and its background together.
+        let radius = CornerRadius::default();
+        let mut effect = background_effect::BackgroundEffect::new();
+        effect.update_config(self.blur_config);
+        effect.update_render_elements(radius, rule, region.is_some());
+
+        // Window captures use surface coordinates. Keep the padding outside the effect.
+        let geometry = self.window.geometry().to_f64();
+        let params = background_effect::RenderParams {
+            geometry,
+            clip: Some((geometry, radius)),
+            subregion: region.map(|rects| TransformedRegion {
+                rects,
+                scale: Scale::from(1.),
+                offset: Point::default(),
+            }),
+            scale,
+        };
+        effect.render(ctx, None, params, XrayPos::default(), push);
+    }
+
     pub fn new(window: Window, rules: ResolvedWindowRules, hook: HookId, config: &Config) -> Self {
         let surface = window.wl_surface().expect("no X11 support");
         let credentials = get_credentials_for_surface(&surface);
