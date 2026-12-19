@@ -2,7 +2,8 @@ use client::ClientId;
 use insta::assert_snapshot;
 use niri_config::Config;
 use niri_ipc::SizeChange;
-use smithay::utils::Point;
+use smithay::output::Output;
+use smithay::utils::{Logical, Point};
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::*;
@@ -1363,4 +1364,576 @@ fn repeated_size_request() {
         f.client(id).window(&surface).format_recent_configures(),
         @""
     );
+}
+
+fn drag_floating_window(f: &mut Fixture, output: &Output, pointer: Point<f64, Logical>) {
+    f.niri_complete_animations();
+    assert_eq!(f.niri().output_under(pointer).unwrap().0, output);
+    let layout = &mut f.niri().layout;
+    let window = layout.windows().next().unwrap().1.window.clone();
+    let start = layout
+        .monitor_for_output(output)
+        .unwrap()
+        .active_window_visual_rectangle()
+        .unwrap()
+        .loc
+        + Point::from((50., 50.));
+    assert!(layout.interactive_move_begin(window.clone(), output, start));
+    assert!(layout.interactive_move_update(&window, pointer - start, output.clone(), pointer));
+    f.niri_complete_animations();
+}
+
+#[test]
+fn floating_drag_keeps_geometry_on_outputs_with_different_scales() {
+    use smithay::backend::renderer::element::{
+        Element as _, Id, RenderElementPresentationState, RenderElementState, RenderElementStates,
+    };
+    use smithay::desktop::utils::surface_primary_scanout_output;
+    use smithay::utils::{Rectangle, Scale};
+    use smithay::wayland::compositor::with_states;
+
+    use crate::render_helpers::{RenderCtx, RenderTarget};
+
+    let config = Config::parse_mem(
+        r#"
+        output "headless-1" { position x=0 y=0; }
+        output "headless-2" { position x=1920 y=0; scale 1.5; }
+        "#,
+    )
+    .unwrap();
+    let (mut f, client, surface) = set_up_with_config(config);
+    let left = f.niri_output(1);
+    let right = f.niri_output(2);
+    f.niri().layout.toggle_window_floating(None);
+    let window = f.niri().layout.windows().next().unwrap().1.window.clone();
+    let wl_surface = window.toplevel().unwrap().wl_surface().clone();
+    let id = Id::from_wayland_resource(&wl_surface);
+    drag_floating_window(&mut f, &left, Point::from((1890., 220.)));
+
+    let state = f.niri_state();
+    let layout = &mut state.niri.layout;
+    let backend = state.backend.headless();
+    backend.add_renderer().unwrap();
+    backend
+        .with_primary_renderer(|renderer| {
+            for (output, scale, expected) in [
+                (
+                    &left,
+                    1.0,
+                    Rectangle::new((1840, 170).into(), (100, 100).into()),
+                ),
+                (
+                    &right,
+                    1.5,
+                    Rectangle::new((-120, 255).into(), (150, 150).into()),
+                ),
+            ] {
+                layout.update_render_elements(Some(output));
+                let mut rect = None;
+                layout.render_interactive_move_for_output(
+                    RenderCtx {
+                        renderer,
+                        target: RenderTarget::Output,
+                        xray: None,
+                    },
+                    output,
+                    &mut |elem| {
+                        if elem.id() == &id {
+                            rect = Some(elem.geometry(Scale::from(scale)));
+                        }
+                    },
+                );
+                assert_eq!(rect, Some(expected));
+            }
+        })
+        .unwrap();
+
+    let visible = RenderElementStates {
+        states: [(
+            id,
+            RenderElementState {
+                visible_area: 8000,
+                presentation_state: RenderElementPresentationState::Rendering { reason: None },
+                needs_capture: false,
+            },
+        )]
+        .into(),
+    };
+    f.niri().update_primary_scanout_output(&left, &visible);
+    f.niri()
+        .update_primary_scanout_output(&right, &RenderElementStates::default());
+    let scanout = with_states(&wl_surface, |states| {
+        surface_primary_scanout_output(&wl_surface, states)
+    });
+    assert_eq!(scanout, Some(left));
+
+    // An ordinary client commit has to redraw the second output without another pointer event.
+    f.double_roundtrip(client);
+    let before = f.niri().output_state[&right].frame_callback_sequence;
+    let window = f.client(client).window(&surface);
+    window.attach_new_buffer();
+    window.commit();
+    f.double_roundtrip(client);
+    assert!(f.niri().output_state[&right].frame_callback_sequence > before);
+}
+
+#[test]
+fn floating_drag_draws_client_margin_across_output_seam() {
+    use smithay::backend::renderer::element::{Element as _, Id};
+    use smithay::utils::{Rectangle, Scale};
+
+    use crate::render_helpers::{RenderCtx, RenderTarget};
+
+    let config = Config::parse_mem(
+        r#"
+        output "headless-1" { position x=0 y=0; }
+        output "headless-2" { position x=1920 y=0; }
+        layout {
+            focus-ring { off; }
+            border { off; }
+            shadow { off; }
+        }
+        "#,
+    )
+    .unwrap();
+    let (mut f, client, surface) = set_up_with_config(config);
+    f.niri().layout.toggle_window_floating(None);
+    f.double_roundtrip(client);
+    let window = f.client(client).window(&surface);
+    let buffer =
+        window
+            .spbm
+            .create_u32_rgba_buffer(u32::MAX / 2, 0, 0, u32::MAX / 2, &window.qh, ());
+    window.surface.attach(Some(&buffer), 0, 0);
+    window.set_size(130, 120);
+    window.xdg_surface.set_window_geometry(10, 10, 100, 100);
+    window.ack_last_and_commit();
+    f.double_roundtrip(client);
+    f.niri_complete_animations();
+
+    let left = f.niri_output(1);
+    let right = f.niri_output(2);
+    let window = f.niri().layout.windows().next().unwrap().1.window.clone();
+    let id = Id::from_wayland_resource(window.toplevel().unwrap().wl_surface());
+    drag_floating_window(&mut f, &left, Point::from((1860., 220.)));
+
+    let state = f.niri_state();
+    let backend = state.backend.headless();
+    let layout = &mut state.niri.layout;
+    backend.add_renderer().unwrap();
+    backend
+        .with_primary_renderer(|renderer| {
+            for (output, expected) in [
+                (&left, Rectangle::new((1800, 160).into(), (130, 120).into())),
+                (
+                    &right,
+                    Rectangle::new((-120, 160).into(), (130, 120).into()),
+                ),
+            ] {
+                layout.update_render_elements(Some(output));
+                let mut actual = None;
+                layout.render_interactive_move_for_output(
+                    RenderCtx {
+                        renderer,
+                        target: RenderTarget::Output,
+                        xray: None,
+                    },
+                    output,
+                    &mut |elem| {
+                        if elem.id() == &id {
+                            actual = Some(elem.geometry(Scale::from(1.)));
+                        }
+                    },
+                );
+                assert_eq!(actual, Some(expected), "{}", output.name());
+            }
+        })
+        .unwrap();
+}
+
+#[test]
+fn floating_drag_survives_removal_of_its_output() {
+    for remove_last in [false, true] {
+        let (mut f, client, surface) = set_up();
+        let left = f.niri_output(1);
+        let right = f.niri_output(2);
+        f.niri().layout.toggle_window_floating(None);
+        drag_floating_window(&mut f, &left, (1890., 220.).into());
+        if remove_last {
+            f.niri().remove_output(&right);
+            assert!(f.niri().layout.interactive_move_is_moving());
+        }
+
+        f.niri().remove_output(&left);
+        let window = f.client(client).window(&surface);
+        window.attach_new_buffer();
+        window.ack_last_and_commit();
+        f.double_roundtrip(client);
+
+        let layout = &f.niri().layout;
+        assert!(!layout.interactive_move_is_moving());
+        assert_eq!(layout.windows().count(), 1);
+        let owner = layout.windows().next().unwrap().0;
+        assert_eq!(
+            owner.map(|mon| mon.output()),
+            (!remove_last).then_some(&right)
+        );
+
+        if remove_last {
+            f.add_output(3, (1280, 720));
+            f.double_roundtrip(client);
+            assert_eq!(f.niri().layout.windows().count(), 1);
+            assert!(f.niri().layout.windows().next().unwrap().0.is_some());
+        }
+    }
+}
+
+#[test]
+fn floating_drag_redraws_rule_changes_without_a_surface_commit() {
+    use crate::layout::LayoutElement as _;
+
+    for deferred in [false, true] {
+        let config = Config::parse_mem(
+            r#"
+            window-rule {
+                match title="dim"
+                match is-focused=false
+                opacity 0.5
+            }
+            "#,
+        )
+        .unwrap();
+        let (mut f, client, surface) = set_up_with_config(config);
+        let left = f.niri_output(1);
+        let right = f.niri_output(2);
+        f.niri().layout.toggle_window_floating(None);
+        drag_floating_window(&mut f, &left, (1890., 220.).into());
+        f.niri().queue_redraw_all();
+        f.double_roundtrip(client);
+
+        let before = f.niri().output_state[&right].frame_callback_sequence;
+        assert_eq!(
+            f.niri().layout.windows().next().unwrap().1.rules().opacity,
+            None
+        );
+        if deferred {
+            f.niri()
+                .layout
+                .with_windows_mut(|win, _| win.set_is_focused(false));
+            f.niri().refresh_window_rules();
+        } else {
+            f.client(client).window(&surface).set_title("dim");
+        }
+        f.double_roundtrip(client);
+        let mapped = f.niri().layout.windows().next().unwrap().1;
+        assert_eq!(mapped.rules().opacity, Some(0.5));
+        assert!(
+            f.niri().output_state[&right].frame_callback_sequence > before,
+            "deferred: {deferred}"
+        );
+    }
+}
+
+#[test]
+fn floating_drag_redraws_the_other_output_when_window_shrinks() {
+    let (mut f, client, surface) = set_up();
+    let left = f.niri_output(1);
+    let right = f.niri_output(2);
+    f.niri().layout.toggle_window_floating(None);
+    drag_floating_window(&mut f, &left, Point::from((1890., 220.)));
+    f.niri().queue_redraw_all();
+    f.double_roundtrip(client);
+
+    let before = f.niri().output_state[&right].frame_callback_sequence;
+    let window = f.client(client).window(&surface);
+    window.set_size(40, 100);
+    window.xdg_surface.set_window_geometry(0, 0, 40, 100);
+    window.attach_new_buffer();
+    window.ack_last_and_commit();
+    f.double_roundtrip(client);
+    assert!(f.niri().output_state[&right].frame_callback_sequence > before);
+}
+
+#[test]
+fn floating_drag_redraws_an_output_overlapped_only_by_a_popup() {
+    use smithay::backend::renderer::element::{Element as _, Id};
+    use smithay::desktop::PopupManager;
+    use smithay::utils::{Rectangle, Scale};
+
+    use crate::render_helpers::{RenderCtx, RenderTarget};
+
+    let (mut f, client, surface) = set_up();
+    let left = f.niri_output(1);
+    let right = f.niri_output(2);
+    f.niri().layout.toggle_window_floating(None);
+    drag_floating_window(&mut f, &left, Point::from((1860., 220.)));
+    f.niri().queue_redraw_all();
+    f.double_roundtrip(client);
+
+    let window = f.niri().layout.windows().next().unwrap().1.window.clone();
+    let root = window.toplevel().unwrap().wl_surface();
+    let root_id = Id::from_wayland_resource(root);
+    f.niri_state().backend.headless().add_renderer().unwrap();
+    let drag_rect = |f: &mut Fixture, output: &Output, id: &Id| {
+        let state = f.niri_state();
+        let layout = &mut state.niri.layout;
+        layout.update_render_elements(Some(output));
+        state
+            .backend
+            .headless()
+            .with_primary_renderer(|renderer| {
+                let mut rect = None;
+                layout.render_interactive_move_for_output(
+                    RenderCtx {
+                        renderer,
+                        target: RenderTarget::Output,
+                        xray: None,
+                    },
+                    output,
+                    &mut |elem| {
+                        if elem.id() == id {
+                            rect = Some(elem.geometry(Scale::from(1.)));
+                        }
+                    },
+                );
+                rect
+            })
+            .unwrap()
+    };
+
+    assert_eq!(
+        drag_rect(&mut f, &left, &root_id),
+        Some(Rectangle::new((1810, 170).into(), (100, 100).into()))
+    );
+    assert_eq!(drag_rect(&mut f, &right, &root_id), None);
+
+    let (popup, before_map) = map_drag_popup(&mut f, client, &surface, &right, false);
+    let (mapped_popup, _) = PopupManager::popups_for_surface(root).next().unwrap();
+    let popup_id = Id::from_wayland_resource(mapped_popup.wl_surface());
+    assert_eq!(
+        drag_rect(&mut f, &right, &popup_id),
+        Some(Rectangle::new((-10, 170).into(), (100, 30).into()))
+    );
+    let after_map = f.niri().output_state[&right].frame_callback_sequence;
+    assert!(
+        after_map > before_map,
+        "popup mapping did not redraw the second output"
+    );
+
+    popup.destroy();
+    f.double_roundtrip(client);
+    assert_eq!(drag_rect(&mut f, &right, &popup_id), None);
+    assert!(
+        f.niri().output_state[&right].frame_callback_sequence > after_map,
+        "popup removal did not redraw the second output"
+    );
+}
+
+fn map_drag_popup(
+    f: &mut Fixture,
+    client: ClientId,
+    root: &WlSurface,
+    output: &Output,
+    on_left: bool,
+) -> (
+    smithay::reexports::wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup,
+    u32,
+) {
+    use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_positioner::{
+        Anchor, Gravity,
+    };
+
+    let c = f.client(client);
+    let parent = c.window(root).xdg_surface.clone();
+    let base = c.state.xdg_wm_base.as_ref().unwrap();
+    let positioner = base.create_positioner(&c.qh, ());
+    positioner.set_size(100, 30);
+    positioner.set_anchor_rect(0, 0, 100, 100);
+    if on_left {
+        positioner.set_anchor(Anchor::TopLeft);
+        positioner.set_gravity(Gravity::BottomLeft);
+    } else {
+        positioner.set_anchor(Anchor::TopRight);
+        positioner.set_gravity(Gravity::BottomRight);
+    }
+    let popup_surface = c
+        .state
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&c.qh, ());
+    let popup_xdg = base.get_xdg_surface(&popup_surface, &c.qh, client::Popup);
+    let popup = popup_xdg.get_popup(Some(&parent), &positioner, &c.qh, ());
+    positioner.destroy();
+    let viewport = c
+        .state
+        .viewporter
+        .as_ref()
+        .unwrap()
+        .get_viewport(&popup_surface, &c.qh, ());
+    let buffer =
+        c.state
+            .spbm
+            .as_ref()
+            .unwrap()
+            .create_u32_rgba_buffer(0, 0, 0, u32::MAX, &c.qh, ());
+    popup_surface.commit();
+    f.double_roundtrip(client);
+
+    let before_map = f.niri().output_state[output].frame_callback_sequence;
+    viewport.set_destination(100, 30);
+    popup_surface.attach(Some(&buffer), 0, 0);
+    popup_surface.commit();
+    f.double_roundtrip(client);
+    (popup, before_map)
+}
+
+#[test]
+fn floating_drag_retries_scanout_handoff_if_the_popup_stays_on_the_old_output() {
+    use smithay::backend::renderer::damage::OutputDamageTracker;
+    use smithay::backend::renderer::element::Id;
+    use smithay::desktop::utils::surface_primary_scanout_output;
+    use smithay::desktop::PopupManager;
+    use smithay::wayland::compositor::with_states;
+
+    use crate::niri::RedrawState;
+    use crate::render_helpers::{RenderCtx, RenderTarget};
+
+    let (mut f, client, surface) = set_up();
+    let left = f.niri_output(1);
+    let right = f.niri_output(2);
+    f.niri().layout.toggle_window_floating(None);
+    drag_floating_window(&mut f, &left, (1860., 220.).into());
+    let (_popup, _) = map_drag_popup(&mut f, client, &surface, &left, true);
+    f.niri_state().backend.headless().add_renderer().unwrap();
+
+    let window = f.niri().layout.windows().next().unwrap().1.window.clone();
+    let root = window.toplevel().unwrap().wl_surface();
+    let (popup, _) = PopupManager::popups_for_surface(root).next().unwrap();
+    let root_id = Id::from_wayland_resource(root);
+    let popup_id = Id::from_wayland_resource(popup.wl_surface());
+    let scanout = || with_states(root, |states| surface_primary_scanout_output(root, states));
+    let draw = |f: &mut Fixture, output: &Output| {
+        let state = f.niri_state();
+        let niri = &mut state.niri;
+        niri.layout.update_render_elements(Some(output));
+        let elements = state
+            .backend
+            .headless()
+            .with_primary_renderer(|renderer| {
+                niri.render_to_vec(
+                    RenderCtx {
+                        renderer,
+                        target: RenderTarget::Output,
+                        xray: None,
+                    },
+                    output,
+                    false,
+                )
+            })
+            .unwrap();
+        let (_, states) = OutputDamageTracker::from_output(output)
+            .damage_output(0, &elements)
+            .unwrap();
+        niri.update_primary_scanout_output(output, &states);
+        states
+    };
+
+    let old = draw(&mut f, &left);
+    assert!(old.element_was_presented(root_id.clone()));
+    assert_eq!(scanout(), Some(left.clone()));
+
+    assert!(f.niri().layout.interactive_move_update(
+        &window,
+        (110., 0.).into(),
+        right.clone(),
+        (50., 220.).into(),
+    ));
+    f.niri_complete_animations();
+    f.double_roundtrip(client);
+    assert!(matches!(
+        f.niri().output_state[&right].redraw_state,
+        RedrawState::Idle
+    ));
+
+    let new = draw(&mut f, &right);
+    assert!(new.element_was_presented(root_id.clone()));
+    assert!(!new.element_was_presented(popup_id.clone()));
+    let old = draw(&mut f, &left);
+    assert!(!old.element_was_presented(root_id));
+    assert!(old.element_was_presented(popup_id));
+    assert!(
+        matches!(
+            f.niri().output_state[&right].redraw_state,
+            RedrawState::Queued
+        ) || scanout().as_ref() == Some(&right),
+        "the root has no primary output and its visible output has no pending redraw"
+    );
+
+    f.double_roundtrip(client);
+    draw(&mut f, &right);
+    assert_eq!(scanout(), Some(right));
+    assert!(matches!(
+        f.niri().output_state[&left].redraw_state,
+        RedrawState::Idle
+    ));
+}
+
+#[test]
+fn casting_a_dragged_window_sends_frames_only_from_its_owner() {
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let (mut f, client, surface) = set_up();
+    let left = f.niri_output(1);
+    let right = f.niri_output(2);
+    f.niri().layout.toggle_window_floating(None);
+    drag_floating_window(&mut f, &left, (1890., 220.).into());
+    assert!(f.niri().layout.interactive_move_visible_on_output(&right));
+    f.double_roundtrip(client);
+
+    f.niri()
+        .layout
+        .windows_for_output_mut(&left)
+        .next()
+        .unwrap()
+        .set_is_window_cast_target(true);
+
+    // Dispatch Wayland without redrawing either output, so we control which one sends frames.
+    let roundtrip = |f: &mut Fixture| {
+        let sync = f.client(client).send_sync();
+        while !sync.done.load(Ordering::Relaxed) {
+            let server = &mut f.state.server;
+            server
+                .event_loop
+                .dispatch(Duration::ZERO, &mut server.state)
+                .unwrap();
+            server.state.niri.display_handle.flush_clients().unwrap();
+            f.client(client).dispatch();
+        }
+    };
+
+    let done = Arc::new(client::SyncData::default());
+    surface.frame(&f.client(client).qh, done.clone());
+    surface.commit();
+    roundtrip(&mut f);
+
+    f.niri()
+        .output_state
+        .get_mut(&right)
+        .unwrap()
+        .frame_callback_sequence += 1;
+    f.niri().send_frame_callbacks(&right, true);
+    roundtrip(&mut f);
+    assert!(!done.done.load(Ordering::Relaxed));
+
+    f.niri()
+        .output_state
+        .get_mut(&left)
+        .unwrap()
+        .frame_callback_sequence += 1;
+    f.niri().send_frame_callbacks(&left, true);
+    roundtrip(&mut f);
+    assert!(done.done.load(Ordering::Relaxed));
 }

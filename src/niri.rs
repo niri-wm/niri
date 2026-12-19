@@ -554,6 +554,7 @@ pub struct OutputState {
     ///    would occur, based on the last presentation time and output refresh interval. Sequence
     ///    is incremented in that timer, before attempting a redraw or sending frame callbacks.
     pub frame_callback_sequence: u32,
+    last_drag_overlap: bool,
     /// Solid color buffer for the backdrop that we use instead of clearing to avoid damage
     /// tracking issues and make screenshots easier.
     pub backdrop_buffer: SolidColorBuffer,
@@ -3417,6 +3418,7 @@ impl Niri {
             last_drm_sequence: None,
             vblank_throttle: VBlankThrottle::new(self.event_loop.clone(), name.connector.clone()),
             frame_callback_sequence: 0,
+            last_drag_overlap: false,
             backdrop_buffer: SolidColorBuffer::new(size, backdrop_color),
             xray: Xray::new(),
             lock_render_state,
@@ -4298,6 +4300,25 @@ impl Niri {
         state.redraw_state = mem::take(&mut state.redraw_state).queue_redraw();
     }
 
+    pub(crate) fn queue_redraw_for_drag(&mut self, root: &WlSurface) {
+        let dragged = self
+            .layout
+            .interactive_moving_window_id()
+            .and_then(Window::toplevel);
+        if !dragged.is_some_and(|window| window.wl_surface() == root) {
+            return;
+        }
+
+        // The commit can already have changed the geometry used for overlap.
+        for (output, state) in &mut self.output_state {
+            if state.last_drag_overlap
+                || self.layout.interactive_move_is_moving_above_output(output)
+            {
+                state.redraw_state = mem::take(&mut state.redraw_state).queue_redraw();
+            }
+        }
+    }
+
     pub fn redraw_queued_outputs(&mut self, backend: &mut Backend) {
         let _span = tracy_client::span!("Niri::redraw_queued_outputs");
 
@@ -4737,9 +4758,9 @@ impl Niri {
 
         for win in windows {
             self.layout.update_window(&win, None);
-            win.toplevel()
-                .expect("no X11 support")
-                .send_pending_configure();
+            let toplevel = win.toplevel().expect("no X11 support");
+            toplevel.send_pending_configure();
+            self.queue_redraw_for_drag(toplevel.wl_surface());
         }
         for output in outputs {
             self.queue_redraw(&output);
@@ -5401,6 +5422,10 @@ impl Niri {
         let is_locked = self.is_locked();
         let state = self.output_state.get_mut(output).unwrap();
 
+        if res != RenderResult::Skipped {
+            state.last_drag_overlap = self.layout.interactive_move_is_moving_above_output(output);
+        }
+
         if res == RenderResult::Skipped {
             // Update the redraw state on failed render.
             state.redraw_state = if let RedrawState::WaitingForEstimatedVBlank(token)
@@ -5623,9 +5648,6 @@ impl Niri {
         // FIXME: potentially tweak the compare function. The default one currently always prefers a
         // higher refresh-rate output, which is not always desirable (i.e. with a very small
         // overlap).
-        //
-        // While we only have cursors and DnD icons crossing output boundaries though, it doesn't
-        // matter all that much.
         if let CursorImageStatus::Surface(surface) = &self.cursor_manager.cursor_image() {
             with_surface_tree_downward(
                 surface,
@@ -5664,13 +5686,21 @@ impl Niri {
             );
         }
 
-        // We're only updating the current output's windows and layer surfaces. This should be fine
-        // as in niri they can only be rendered on a single output at a time.
-        //
-        // The reason to do this at all is that it keeps track of whether the surface is visible or
-        // not in a unified way with the pointer surfaces, which makes the logic elsewhere simpler.
+        let moving = self.layout.interactive_moving_window_id().cloned();
+        let moving_outputs: Vec<_> = if moving.is_some() {
+            self.global_space
+                .outputs()
+                .filter(|output| self.layout.interactive_move_visible_on_output(output))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let mut retry_moving_scanout = false;
 
         for mapped in self.layout.windows_for_output_mut(output) {
+            let is_moving = moving.as_ref() == Some(&mapped.window);
             let win = &mapped.window;
             let offscreen_data = mapped.offscreen_data();
             let mut found_visible = false;
@@ -5709,25 +5739,41 @@ impl Niri {
                     // enough to fix (need an extra check).
                 }
 
-                // Clear the output if the surface wasn't presented.
-                //
-                // update_from_render_element_states() only clears if the output matches the
-                // previous scanout output, but here we know that the surface is on the current
-                // output, and can clear unconditionally.
-                //
-                // This helps with suspended state tracking (where no output means not drawn).
-                if !render_element_states.element_was_presented(id.clone()) {
+                let presented = render_element_states.element_was_presented(id.clone());
+                if !is_moving && !presented {
                     *primary_scanout_output = PrimaryScanoutOutput::default();
                     return;
                 }
-                found_visible = true;
 
+                if is_moving {
+                    if let Some(previous) = primary_scanout_output.current_output() {
+                        if !moving_outputs.contains(&previous) {
+                            *primary_scanout_output = PrimaryScanoutOutput::default();
+                        } else if &previous == output && !presented {
+                            // Another output may already have drawn while this one was primary.
+                            retry_moving_scanout = true;
+                        }
+                    }
+                }
+
+                found_visible |= presented;
                 primary_scanout_output.update_from_render_element_states(
                     id,
                     output,
                     None,
                     render_element_states,
-                    |_, _, output, _| output,
+                    |current, current_state, next, next_state| {
+                        if is_moving {
+                            default_primary_scanout_output_compare(
+                                current,
+                                current_state,
+                                next,
+                                next_state,
+                            )
+                        } else {
+                            next
+                        }
+                    },
                 );
             });
 
@@ -5744,6 +5790,12 @@ impl Niri {
             // a different monitor, that check had already passed, and will only run on the next
             // event loop iteration. But that's not a big deal; the frame callback timer runs every
             // second anyway.
+        }
+
+        if retry_moving_scanout {
+            for other in moving_outputs.iter().filter(|other| *other != output) {
+                self.queue_redraw(other);
+            }
         }
 
         let xray = &self.output_state[output].xray;
@@ -5854,10 +5906,8 @@ impl Niri {
     ) {
         let _span = tracy_client::span!("Niri::send_dmabuf_feedbacks");
 
-        // We can unconditionally send the current output's feedback to regular and layer-shell
-        // surfaces, as they can only be displayed on a single output at a time. Even if a surface
-        // is currently invisible, this is the DMABUF feedback that it should know about.
-        for mapped in self.layout.windows_for_output(output) {
+        // Send one set of DMA-BUF feedback even when a dragged window spans outputs.
+        for mapped in self.layout.windows_owned_by_output(output) {
             mapped.window.send_dmabuf_feedback(
                 output,
                 |_, _| Some(output.clone()),
@@ -6014,9 +6064,19 @@ impl Niri {
         };
 
         let frame_callback_time = get_monotonic_time();
+        let drag_on_other_output = self
+            .layout
+            .interactive_move_owner()
+            .filter(|owner| *owner != output)
+            .and_then(|_| self.layout.interactive_moving_window_id())
+            .cloned();
 
         for mapped in self.layout.windows_for_output_mut(output) {
             if mapped.is_window_cast_target() {
+                // The owner also renders the window cast.
+                if drag_on_other_output.as_ref() == Some(&mapped.window) {
+                    continue;
+                }
                 ignore_primary_output.set(true);
             } else if !monitors_active {
                 // Don't normally send frame callbacks to windows when monitors are powered off.
