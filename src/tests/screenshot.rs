@@ -675,6 +675,59 @@ fn paint_wallpaper(f: &mut Fixture, namespace: &str, size: (u16, u16), color: [u
 }
 
 #[test]
+fn desktop_capture_blurs_only_the_window_background() {
+    for (blur, xray) in [(false, false), (true, false), (true, true)] {
+        let mut config = Config::parse_mem(&format!(
+            r##"
+            layout {{ background-color "#000000"; }}
+            window-rule {{ background-effect {{ blur {blur}; xray {xray}; }}; }}
+            "##
+        ))
+        .unwrap();
+        config.blur.noise = 0.;
+        config.blur.saturation = 1.;
+        let mut f = set_up(config);
+        paint_wallpaper(&mut f, "test-wallpaper", (70, 1080), [u32::MAX; 4]);
+
+        let rule = WindowScreenshotRule {
+            padding: Some("8.".parse().unwrap()),
+            padding_background: Some(ScreenshotBackground::Desktop),
+            ..Default::default()
+        };
+        let (size, transparent) = capture(&mut f, rule).unwrap();
+        assert_eq!(size, Size::from((116, 116)));
+        let row = |pixels: &[u8], y: usize| {
+            let start = y * 116 + 8;
+            pixels.as_chunks::<4>().0[start..start + 100]
+                .iter()
+                .map(|p| p[0])
+                .collect::<Vec<_>>()
+        };
+        let sharp = row(&transparent, 4);
+        assert_eq!((sharp[0], sharp[99]), (255, 0));
+        assert!(sharp.iter().all(|&v| v == 0 || v == 255));
+        assert_eq!(transparent[4 * (58 * 116 + 58) + 3], 0);
+
+        let (_, desktop) = capture(
+            &mut f,
+            WindowScreenshotRule {
+                window_background: Some(ScreenshotBackground::Desktop),
+                ..rule
+            },
+        )
+        .unwrap();
+        assert_eq!(row(&desktop, 4), sharp);
+        let blurred = row(&desktop, 58);
+        if blur {
+            let edge = sharp.iter().position(|&v| v == 0).unwrap();
+            assert!(blurred[edge - 1] < 255 && blurred[edge] > 0, "xray={xray}");
+        } else {
+            assert_eq!(blurred, sharp);
+        }
+    }
+}
+
+#[test]
 fn desktop_capture_in_overview_samples_workspace_wallpaper() {
     let mut f = set_up_with_border(6.);
     paint_wallpaper(
