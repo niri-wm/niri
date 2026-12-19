@@ -63,6 +63,7 @@ pub enum ScreenshotUi {
         open_anim: Animation,
         clock: Clock,
         config: Rc<RefCell<Config>>,
+        send_notification: bool,
         path: Option<String>,
     },
 }
@@ -142,6 +143,7 @@ impl ScreenshotUi {
         screenshots: HashMap<Output, [OutputScreenshot; 3]>,
         default_output: Output,
         show_pointer: bool,
+        send_notification: bool,
         path: Option<String>,
     ) -> bool {
         if screenshots.is_empty() {
@@ -237,6 +239,7 @@ impl ScreenshotUi {
             open_anim,
             clock: clock.clone(),
             config: config.clone(),
+            send_notification,
             path,
         };
 

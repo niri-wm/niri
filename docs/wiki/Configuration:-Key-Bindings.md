@@ -541,6 +541,15 @@ binds {
 }
 ```
 
+<sup>Since: next release</sup> You can disable the notification that niri sends after capturing a screenshot with the `send-notification=false` property.
+
+```kdl
+binds {
+    // There will be no notification.
+    Alt+Print { screenshot-window send-notification=false; }
+}
+```
+
 #### `toggle-keyboard-shortcuts-inhibit`
 
 <sup>Since: 25.02</sup>

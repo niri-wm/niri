@@ -234,6 +234,11 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(short = 'p', long, action = clap::ArgAction::Set, default_value_t = true))]
         show_pointer: bool,
 
+        /// Whether to send a notification after capturing the screenshot.
+        #[serde(default = "default_true")]
+        #[cfg_attr(feature = "clap", arg(short = 'n', long, action = clap::ArgAction::Set, default_value_t = true))]
+        send_notification: bool,
+
         /// Path to save the screenshot to.
         ///
         /// The path must be absolute, otherwise an error is returned.
@@ -255,6 +260,11 @@ pub enum Action {
         #[serde(default = "default_true")]
         #[cfg_attr(feature = "clap", arg(short = 'p', long, action = clap::ArgAction::Set, default_value_t = true))]
         show_pointer: bool,
+
+        /// Whether to send a notification after capturing the screenshot.
+        #[serde(default = "default_true")]
+        #[cfg_attr(feature = "clap", arg(short = 'n', long, action = clap::ArgAction::Set, default_value_t = true))]
+        send_notification: bool,
 
         /// Path to save the screenshot to.
         ///
@@ -286,6 +296,11 @@ pub enum Action {
         #[serde(default)]
         #[cfg_attr(feature = "clap", arg(short = 'p', long, action = clap::ArgAction::Set, default_value_t = false))]
         show_pointer: bool,
+
+        /// Whether to send a notification after capturing the screenshot.
+        #[serde(default = "default_true")]
+        #[cfg_attr(feature = "clap", arg(short = 'n', long, action = clap::ArgAction::Set, default_value_t = true))]
+        send_notification: bool,
 
         /// Path to save the screenshot to.
         ///
