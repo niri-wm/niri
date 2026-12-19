@@ -63,7 +63,9 @@ use crate::niri::{CastTarget, Niri, PointerVisibility, State};
 use crate::protocols::xx_hotkey::XxHotkeyManagerState;
 use crate::ui::mru::{WindowMru, WindowMruUi};
 use crate::ui::screenshot_ui::ScreenshotUi;
-use crate::utils::{center, get_monotonic_time, with_toplevel_role, CastSessionId, ResizeEdge};
+use crate::utils::{
+    center, get_monotonic_time, output_size, with_toplevel_role, CastSessionId, ResizeEdge,
+};
 use crate::window::mapped::MappedId;
 use crate::window::Mapped;
 
@@ -3163,45 +3165,43 @@ impl State {
             }
             None
         });
+
+        // We want to clip new_pos to outputs, excluding the right and bottom edges.
+        // For that, we need an offset from these edges but we don't want
+        // to create an uncreachable dead zone for high precision mice.
+        // 1. / 256. is small enough to avoid a noticable dead zone but large enough
+        // to avoid being rounded to zero. For more intuition:
+        // https://gitlab.freedesktop.org/wlroots/wlroots/-/blob/695432f2e8ea368ce4234f7474317b680be98a3d/util/box.c#L15-51
+        let edge_offset = 1. / 256.;
+
         if let Some((output, horizontal)) = spatial_grab.flatten() {
-            if let Some(geo) = self.niri.global_space.output_geometry(&output) {
-                let geo = geo.to_f64();
-                if horizontal {
-                    new_pos.x = (new_pos.x - geo.loc.x).rem_euclid(geo.size.w) + geo.loc.x;
-                    new_pos.y = new_pos.y.clamp(geo.loc.y, geo.loc.y + geo.size.h - 1.);
-                } else {
-                    new_pos.x = new_pos.x.clamp(geo.loc.x, geo.loc.x + geo.size.w - 1.);
-                    new_pos.y = (new_pos.y - geo.loc.y).rem_euclid(geo.size.h) + geo.loc.y;
-                }
+            let loc = output.current_location().to_f64();
+            let size = output_size(&output).to_i32_floor();
+            if horizontal {
+                new_pos.x = (new_pos.x - loc.x).rem_euclid(size.w) + loc.x;
+                new_pos.y = new_pos.y.clamp(loc.y, loc.y + size.h - edge_offset);
+            } else {
+                new_pos.x = new_pos.x.clamp(loc.x, loc.x + size.w - edge_offset);
+                new_pos.y = (new_pos.y - loc.y).rem_euclid(size.h) + loc.y;
             }
         }
 
-        if self
-            .niri
-            .global_space
-            .output_under(new_pos)
-            .next()
-            .is_none()
-        {
-            // We ended up outside the outputs and need to clip the movement.
-            if let Some(output) = self.niri.global_space.output_under(pos).next() {
-                // The pointer was previously on some output. Clip the movement against its
-                // boundaries.
-                let geom = self.niri.global_space.output_geometry(output).unwrap();
-                new_pos.x = new_pos
-                    .x
-                    .clamp(geom.loc.x as f64, (geom.loc.x + geom.size.w - 1) as f64);
-                new_pos.y = new_pos
-                    .y
-                    .clamp(geom.loc.y as f64, (geom.loc.y + geom.size.h - 1) as f64);
-            } else {
-                // The pointer was not on any output in the first place. Find one for it.
-                // Let's do the simple thing and just put it on the first output.
-                let output = self.niri.global_space.outputs().next().unwrap();
-                let geom = self.niri.global_space.output_geometry(output).unwrap();
-                new_pos = center(geom).to_f64();
-            }
-        }
+        if let Some(clip_output) = self.niri.global_space.output_under(new_pos).next().or_else(
+            // We ended up outside the outputs and need to clip the movement to the output
+            // it was on before the cursor movement.
+            || self.niri.global_space.output_under(pos).next(),
+        ) {
+            let loc = clip_output.current_location().to_f64();
+            let size = output_size(clip_output).to_i32_floor::<f64>();
+            new_pos.x = new_pos.x.clamp(loc.x, loc.x + size.w - edge_offset);
+            new_pos.y = new_pos.y.clamp(loc.y, loc.y + size.h - edge_offset);
+        } else {
+            // The pointer was not on any output in the first place. Find one for it.
+            // Let's do the simple thing and just put it on the first output.
+            let output = self.niri.global_space.outputs().next().unwrap();
+            let geom = self.niri.global_space.output_geometry(output).unwrap();
+            new_pos = center(geom).to_f64();
+        };
 
         new_pos = self.maybe_clamp_to_window_grabbing_mouse(new_pos);
 
