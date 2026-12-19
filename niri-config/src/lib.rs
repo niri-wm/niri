@@ -40,6 +40,7 @@ pub mod layout;
 pub mod misc;
 pub mod output;
 pub mod recent_windows;
+mod screenshot;
 pub mod utils;
 pub mod window_rule;
 pub mod workspace;
@@ -57,10 +58,13 @@ pub use crate::misc::*;
 pub use crate::output::{Output, OutputName, Outputs, Position, Vrr};
 use crate::recent_windows::RecentWindowsPart;
 pub use crate::recent_windows::{MruDirection, MruFilter, MruPreviews, MruScope, RecentWindows};
+use crate::screenshot::ScreenshotPart;
+pub use crate::screenshot::{Screenshot, ScreenshotBackground, ScreenshotPadding};
 pub use crate::utils::FloatOrInt;
 use crate::utils::{expand_home_path, Flag, MergeWith as _};
 pub use crate::window_rule::{
     FloatingPosition, OnXdgActivate, PopupsRule, RelativeTo, ResolvedPopupsRules, WindowRule,
+    WindowScreenshotRule,
 };
 pub use crate::workspace::{Workspace, WorkspaceLayoutPart};
 
@@ -76,6 +80,7 @@ pub struct Config {
     pub prefer_no_csd: bool,
     pub cursor: Cursor,
     pub screenshot_path: ScreenshotPath,
+    pub screenshot: Screenshot,
     pub clipboard: Clipboard,
     pub hotkey_overlay: HotkeyOverlay,
     pub config_notification: ConfigNotification,
@@ -246,6 +251,15 @@ where
                 "screenshot-path" => {
                     let part = knuffel::Decode::decode_node(node, ctx)?;
                     config.borrow_mut().screenshot_path = part;
+                }
+
+                "screenshot" => {
+                    let part = ScreenshotPart::decode_node(node, ctx)?;
+                    let mut config = config.borrow_mut();
+                    if let Some(path) = part.path {
+                        config.screenshot_path = path;
+                    }
+                    config.screenshot.merge_with(&part.style);
                 }
 
                 "layout" => {
@@ -2013,6 +2027,16 @@ mod tests {
                     "~/Screenshots/screenshot.png",
                 ),
             ),
+            screenshot: Screenshot {
+                window_background: Transparent,
+                padding: ScreenshotPadding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                },
+                padding_background: Transparent,
+            },
             clipboard: Clipboard {
                 disable_primary: true,
             },
@@ -2379,6 +2403,11 @@ mod tests {
                         active_gradient: None,
                         inactive_gradient: None,
                         urgent_gradient: None,
+                    },
+                    screenshot: WindowScreenshotRule {
+                        window_background: None,
+                        padding: None,
+                        padding_background: None,
                     },
                     draw_border_with_background: None,
                     opacity: None,
@@ -3022,7 +3051,7 @@ mod tests {
                 ],
             },
         }
-        "#);
+    "#);
     }
 
     fn diff_lines(expected: &str, actual: &str) -> String {
