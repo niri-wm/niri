@@ -498,6 +498,7 @@ mod tests {
                     id,
                     write_to_disk: false,
                     show_pointer: false,
+                    send_notification: true,
                     path: None,
                     style: None,
                     include_shadows: None,
