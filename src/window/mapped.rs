@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use calloop::timer::Timer;
 use calloop::{LoopHandle, RegistrationToken};
-use niri_config::{Color, Config, CornerRadius, GradientInterpolation, WindowRule};
+use niri_config::utils::MergeWith as _;
+use niri_config::{BlurPart, Color, Config, CornerRadius, GradientInterpolation, WindowRule};
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::gles::GlesRenderer;
@@ -300,27 +301,41 @@ impl Mapped {
         &self,
         ctx: RenderCtx<GlesRenderer>,
         scale: f64,
+        blur: BlurPart,
         push: &mut dyn FnMut(BackgroundEffectElement),
     ) {
         use crate::handlers::background_effect::get_cached_blur_region;
         use crate::utils::region::TransformedRegion;
 
-        if ctx.target.should_block_out(self.rules.block_out_from) {
+        if blur.off || ctx.target.should_block_out(self.rules.block_out_from) {
             return;
         }
 
-        let region = with_states(self.toplevel().wl_surface(), get_cached_blur_region);
+        let mut region = with_states(self.toplevel().wl_surface(), get_cached_blur_region);
         if region.as_ref().is_some_and(|rects| rects.is_empty()) {
-            return;
+            if !blur.on {
+                return;
+            }
+            region = None;
         }
 
         // The capture already contains only wallpaper behind the window, even for xray.
         let mut rule = self.rules.background_effect;
         rule.xray = Some(false);
+        if blur.on {
+            rule.blur = Some(true);
+        }
+        let config = self.blur_config.merged_with(&blur);
+        // Keep standalone window effects intact when the wallpaper isn't blurred.
+        if !config.off && rule.blur.unwrap_or(region.is_some()) {
+            rule.noise = blur.noise.map(|x| x.0).or(rule.noise);
+            rule.saturation = blur.saturation.map(|x| x.0).or(rule.saturation);
+        }
+
         // The final capture clips the window and its background together.
         let radius = CornerRadius::default();
         let mut effect = background_effect::BackgroundEffect::new();
-        effect.update_config(self.blur_config);
+        effect.update_config(config);
         effect.update_render_elements(radius, rule, region.is_some());
 
         // Window captures use surface coordinates. Keep the padding outside the effect.

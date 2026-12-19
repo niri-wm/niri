@@ -640,8 +640,10 @@ impl TryFrom<niri_ipc::Action> for Action {
                 window_background,
                 padding,
                 padding_background,
+                blur,
             } => {
                 let style = crate::WindowScreenshotRule {
+                    blur: blur.map(TryInto::try_into).transpose()?,
                     include_shadows,
                     clip_to_geometry,
                     window_background: window_background.as_deref().map(str::parse).transpose()?,
