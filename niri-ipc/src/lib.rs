@@ -310,6 +310,18 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set))]
         path: Option<String>,
 
+        /// Include shadows drawn by niri and the application.
+        #[cfg_attr(
+            feature = "clap",
+            arg(
+                long,
+                num_args = 0..=1,
+                default_missing_value = "true",
+                action = clap::ArgAction::Set
+            )
+        )]
+        include_shadows: Option<bool>,
+
         /// Background to draw behind the window.
         ///
         /// Accepts "transparent", "desktop", or a color. The desktop requires a visible workspace.
