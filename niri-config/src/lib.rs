@@ -57,8 +57,8 @@ pub use crate::misc::*;
 pub use crate::output::{Output, OutputName, Outputs, Position, Vrr};
 use crate::recent_windows::RecentWindowsPart;
 pub use crate::recent_windows::{MruDirection, MruFilter, MruPreviews, MruScope, RecentWindows};
-pub use crate::utils::FloatOrInt;
 use crate::utils::{expand_home_path, Flag, MergeWith as _};
+pub use crate::utils::{BoolOrFloat, FloatOrInt};
 pub use crate::window_rule::{
     FloatingPosition, OnXdgActivate, PopupsRule, RelativeTo, ResolvedPopupsRules, WindowRule,
 };
@@ -2414,6 +2414,7 @@ mod tests {
                     background_effect: BackgroundEffectRule {
                         xray: None,
                         blur: None,
+                        ignore_alpha: None,
                         noise: None,
                         saturation: None,
                     },
@@ -2423,6 +2424,7 @@ mod tests {
                         background_effect: BackgroundEffectRule {
                             xray: None,
                             blur: None,
+                            ignore_alpha: None,
                             noise: None,
                             saturation: None,
                         },
@@ -2469,6 +2471,7 @@ mod tests {
                     background_effect: BackgroundEffectRule {
                         xray: None,
                         blur: None,
+                        ignore_alpha: None,
                         noise: None,
                         saturation: None,
                     },
@@ -2478,6 +2481,7 @@ mod tests {
                         background_effect: BackgroundEffectRule {
                             xray: None,
                             blur: None,
+                            ignore_alpha: None,
                             noise: None,
                             saturation: None,
                         },
