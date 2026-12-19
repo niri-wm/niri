@@ -6570,9 +6570,13 @@ impl Niri {
             elements.push(elem);
         });
 
-        let Some(damage_tracker) = self.screencopy_state.damage_tracker(manager) else {
-            error!("screencopy queue must not be deleted as long as frames exist");
-            bail!("screencopy queue missing");
+        let mut temp_damage_tracker;
+        let damage_tracker = match self.screencopy_state.damage_tracker(manager) {
+            Some(damage_tracker) => damage_tracker,
+            None => {
+                temp_damage_tracker = OutputDamageTracker::new((0, 0), 1.0, Transform::Normal);
+                &mut temp_damage_tracker
+            }
         };
 
         let (_damages, states) =
