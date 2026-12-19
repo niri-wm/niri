@@ -462,9 +462,18 @@ pub(crate) async fn process_action(
     });
 
     // DoScreenTransition needs to sample the screen before the client gets a reply.
-    rx.recv()
+    let completion = rx
+        .recv()
         .await
         .map_err(|_| String::from("action cancelled"))??;
+
+    if let Some(write) = completion {
+        write
+            .recv()
+            .await
+            .map_err(|_| String::from("screenshot write cancelled"))?
+            .map_err(|err| format!("{err:#}"))?;
+    }
 
     Ok(Response::Handled)
 }

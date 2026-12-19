@@ -218,6 +218,8 @@ pub struct SavedKeyboardState {
     pub num_lock: Option<bool>,
 }
 
+pub(crate) type ScreenshotWrite = async_channel::Receiver<anyhow::Result<()>>;
+
 pub struct Niri {
     pub config: Rc<RefCell<Config>>,
 
@@ -2301,12 +2303,7 @@ impl State {
         self.niri.output_management_state.notify_changes(new_config);
     }
 
-    pub fn open_screenshot_ui(
-        &mut self,
-        show_pointer: bool,
-        send_notification: bool,
-        path: Option<String>,
-    ) {
+    pub fn open_screenshot_ui(&mut self, show_pointer: bool, path: Option<String>) {
         if self.niri.is_locked() || self.niri.screenshot_ui.is_open() {
             return;
         }
@@ -2332,14 +2329,9 @@ impl State {
         self.cancel_pointing_grabs();
 
         self.backend.with_primary_renderer(|renderer| {
-            self.niri.screenshot_ui.open(
-                renderer,
-                screenshots,
-                default_output,
-                show_pointer,
-                send_notification,
-                path,
-            )
+            self.niri
+                .screenshot_ui
+                .open(renderer, screenshots, default_output, show_pointer, path)
         });
 
         self.niri
@@ -2382,27 +2374,15 @@ impl State {
     }
 
     pub fn confirm_screenshot(&mut self, write_to_disk: bool) {
-        let ScreenshotUi::Open {
-            send_notification,
-            path,
-            ..
-        } = &mut self.niri.screenshot_ui
-        else {
+        let ScreenshotUi::Open { path, .. } = &mut self.niri.screenshot_ui else {
             return;
         };
-        let send_notification = *send_notification;
         let path = path.take();
 
         self.backend.with_primary_renderer(|renderer| {
             match self.niri.screenshot_ui.capture(renderer) {
                 Ok((size, pixels)) => {
-                    if let Err(err) = self.niri.save_screenshot(
-                        size,
-                        pixels,
-                        write_to_disk,
-                        send_notification,
-                        path,
-                    ) {
+                    if let Err(err) = self.niri.save_screenshot(size, pixels, write_to_disk, path) {
                         warn!("error saving screenshot: {err:?}");
                     }
                 }
@@ -2945,25 +2925,6 @@ impl Niri {
                     });
                 })
                 .unwrap();
-
-            // Also create a restricted Wayland socket for easy binding into sandboxes and such.
-            let mut restricted_name = socket_name.to_str().unwrap().to_owned();
-            restricted_name.push_str("-restricted");
-            match ListeningSocketSource::with_name(&restricted_name) {
-                Ok(restricted) => {
-                    event_loop
-                        .insert_source(restricted, move |client, _, state| {
-                            state.niri.insert_client(NewClient {
-                                client,
-                                restricted: true,
-                                credentials_unknown: false,
-                            });
-                        })
-                        .unwrap();
-                }
-                Err(err) => warn!("error creating a restricted socket: {err:?}"),
-            }
-
             socket_name
         });
 
@@ -6988,7 +6949,7 @@ impl Niri {
         })
     }
 
-    pub fn screenshot(
+    pub(crate) fn screenshot(
         &mut self,
         renderer: &mut GlesRenderer,
         output: &Output,
@@ -6996,12 +6957,15 @@ impl Niri {
         include_pointer: bool,
         send_notification: bool,
         path: Option<String>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<ScreenshotWrite>> {
         let _span = tracy_client::span!("Niri::screenshot");
 
         self.update_render_elements(Some(output));
 
-        let size = output.current_mode().unwrap().size;
+        let size = output
+            .current_mode()
+            .context("output has no current mode")?
+            .size;
         let transform = output.current_transform();
         let size = transform.transform_size(size);
 
@@ -7032,7 +6996,7 @@ impl Niri {
         output: &Output,
         mapped: &Mapped,
         capture: niri_config::WindowCapture,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<ScreenshotWrite>> {
         let niri_config::WindowCapture {
             write_to_disk,
             show_pointer,
@@ -7105,28 +7069,23 @@ impl Niri {
             .context("error saving screenshot")
     }
 
-    pub fn save_screenshot(
+    fn save_screenshot(
         &self,
         size: Size<i32, Physical>,
         mut pixels: Vec<u8>,
         write_to_disk: bool,
         send_notification: bool,
         path_arg: Option<String>,
-    ) -> anyhow::Result<()> {
-        let path = write_to_disk
-            .then(|| {
-                // When given an explicit path, don't try to strftime it or create parents.
-                path_arg.map(|p| (PathBuf::from(p), false)).or_else(|| {
-                    match make_screenshot_path(&self.config.borrow()) {
-                        Ok(path) => path.map(|p| (p, true)),
-                        Err(err) => {
-                            warn!("error making screenshot path: {err:?}");
-                            None
-                        }
-                    }
-                })
-            })
-            .flatten();
+    ) -> anyhow::Result<Option<ScreenshotWrite>> {
+        let create_parent = path_arg.is_none();
+        // A bad path must not prevent copying the image to the clipboard.
+        let path = match (write_to_disk, path_arg) {
+            (false, _) => Ok(None),
+            (true, Some(path)) => Ok(Some(PathBuf::from(path))),
+            (true, None) => {
+                make_screenshot_path(&self.config.borrow()).context("error making screenshot path")
+            }
+        };
 
         // Prepare to set the encoded image as our clipboard selection. This must be done from the
         // main thread.
@@ -7156,64 +7115,74 @@ impl Niri {
             })
             .unwrap();
 
-        // Encode and save the image in a thread as it's slow.
-        thread::spawn(move || {
-            let mut buf = vec![];
+        let (done, pending) = (!matches!(path, Ok(None)))
+            .then(|| async_channel::bounded(1))
+            .unzip();
 
-            let w = std::io::Cursor::new(&mut buf);
-            if let Err(err) = write_png_rgba8(w, size.w as u32, size.h as u32, &mut pixels) {
-                warn!("error encoding screenshot image: {err:?}");
-                return;
-            }
+        thread::Builder::new()
+            .spawn(move || {
+                let mut buf = Vec::new();
+                if let Err(err) =
+                    write_png_rgba8(&mut buf, size.w as u32, size.h as u32, &mut pixels)
+                {
+                    let err = anyhow::Error::new(err).context("error encoding screenshot image");
+                    warn!("{err:#}");
+                    if let Some(done) = done {
+                        let _ = done.try_send(Err(err));
+                    }
+                    return;
+                }
 
-            let buf: Arc<[u8]> = Arc::from(buf.into_boxed_slice());
-            let _ = tx.send(buf.clone());
+                let buf: Arc<[u8]> = buf.into();
+                let _ = tx.send(buf.clone());
 
-            let mut image_path = None;
+                let result = path.and_then(|path| {
+                    let Some(path) = path else {
+                        return Ok(None);
+                    };
 
-            if let Some((path, create_parent)) = path {
-                debug!("saving screenshot to {path:?}");
-
-                if create_parent {
-                    if let Some(parent) = path.parent() {
-                        // Relative paths with one component, i.e. "test.png", have Some("") parent.
-                        if !parent.as_os_str().is_empty() {
-                            if let Err(err) = std::fs::create_dir_all(parent) {
-                                if err.kind() != std::io::ErrorKind::AlreadyExists {
-                                    warn!("error creating screenshot directory: {err:?}");
-                                }
-                            }
+                    // Only create directories for paths from the config.
+                    if create_parent {
+                        if let Some(parent) = path.parent() {
+                            std::fs::create_dir_all(parent).with_context(|| {
+                                format!("error creating screenshot directory {parent:?}")
+                            })?;
                         }
                     }
-                }
+                    debug!("saving screenshot to {path:?}");
+                    std::fs::write(&path, buf)
+                        .with_context(|| format!("error saving screenshot image to {path:?}"))?;
+                    Ok(Some(path))
+                });
 
-                match std::fs::write(&path, buf) {
-                    Ok(()) => image_path = Some(path),
+                let (image_path, status) = match result {
+                    Ok(path) => (path, Ok(())),
                     Err(err) => {
-                        warn!("error saving screenshot image: {err:?}");
+                        warn!("{err:#}");
+                        (None, Err(err))
+                    }
+                };
+                if let Some(done) = done {
+                    let _ = done.try_send(status);
+                }
+                let path_string = image_path
+                    .as_ref()
+                    .and_then(|p| p.to_str())
+                    .map(ToOwned::to_owned);
+                let _ = event_tx.send(path_string);
+
+                if send_notification {
+                    #[cfg(feature = "dbus")]
+                    if let Err(err) =
+                        crate::utils::show_screenshot_notification(image_path.as_deref())
+                    {
+                        warn!("error showing screenshot notification: {err:?}");
                     }
                 }
-            } else {
-                debug!("not saving screenshot to disk");
-            }
+            })
+            .context("error starting screenshot thread")?;
 
-            if send_notification {
-                #[cfg(feature = "dbus")]
-                if let Err(err) = crate::utils::show_screenshot_notification(image_path.as_deref())
-                {
-                    warn!("error showing screenshot notification: {err:?}");
-                }
-            }
-
-            // Send screenshot completion event.
-            let path_string = image_path
-                .as_ref()
-                .and_then(|p| p.to_str())
-                .map(|s| s.to_owned());
-            let _ = event_tx.send(path_string);
-        });
-
-        Ok(())
+        Ok(pending)
     }
 
     #[cfg(feature = "dbus")]
