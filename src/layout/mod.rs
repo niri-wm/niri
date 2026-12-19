@@ -1199,6 +1199,8 @@ impl<W: LayoutElement> Layout<W> {
 
                             // Clean up empty workspaces that are not active and not last.
                             if !ws.has_windows_or_name()
+                                && (!mon.options.layout.keep_empty_nontrailing_workspaces
+                                    || idx == mon.workspaces.len() - 2)
                                 && idx != mon.active_workspace_idx
                                 && idx != mon.workspaces.len() - 1
                                 && mon.workspace_switch.is_none()
