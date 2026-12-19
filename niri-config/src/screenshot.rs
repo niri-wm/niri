@@ -6,6 +6,7 @@ use crate::appearance::{BlurPart, Color};
 use crate::misc::ScreenshotPath;
 use crate::utils::{FloatOrInt, MergeWith};
 use crate::window_rule::WindowScreenshotRule;
+use crate::{Config, WindowCapture};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum ScreenshotBackground {
@@ -221,6 +222,27 @@ pub(super) struct ScreenshotPart {
     pub(super) style: WindowScreenshotRule,
 }
 
+#[derive(knuffel::Decode)]
+pub(super) struct ScreenshotStyle {
+    #[knuffel(argument)]
+    pub(super) name: String,
+    #[knuffel(flatten(child))]
+    pub(super) options: WindowScreenshotRule,
+}
+
+impl WindowCapture {
+    pub fn resolve_style(&self, config: &Config) -> Result<WindowScreenshotRule, String> {
+        let Some(name) = &self.style else {
+            return Ok(self.overrides);
+        };
+        let style = config
+            .screenshot_styles
+            .get(name)
+            .ok_or_else(|| format!("unknown screenshot style {name:?}"))?;
+        Ok(style.merged_with(&self.overrides))
+    }
+}
+
 impl MergeWith<WindowScreenshotRule> for Screenshot {
     fn merge_with(&mut self, rule: &WindowScreenshotRule) {
         merge_clone!(
@@ -265,7 +287,6 @@ impl TryFrom<niri_ipc::ScreenshotBlur> for BlurPart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Config;
 
     #[test]
     fn window_capture_binds_keep_separate_styles() {
@@ -294,13 +315,57 @@ mod tests {
         };
         let plain = capture(0);
         assert!(plain.write_to_disk && !plain.show_pointer);
-        assert_eq!(plain.style, WindowScreenshotRule::default());
+        assert_eq!(plain.overrides, WindowScreenshotRule::default());
         let styled = capture(1);
         assert!(!styled.write_to_disk && !styled.show_pointer);
-        let style = styled.style;
+        let style = styled.overrides;
         assert_eq!(style.clip_to_geometry, Some(true));
         assert_eq!(style.include_shadows, Some(true));
         assert_eq!(style.window_background, Some(ScreenshotBackground::Desktop));
+    }
+
+    #[test]
+    fn named_styles_are_shared_without_leaking_bind_overrides() {
+        let config = Config::parse_mem(
+            r#"
+            binds {
+                Alt+Print {
+                    screenshot-window style="pretty" {
+                        padding 12
+                        blur { noise 0; }
+                    }
+                }
+                Mod+Print { screenshot-window style="pretty"; }
+                Shift+Print { screenshot-window style="Pretty"; }
+                Ctrl+Print { screenshot-window; }
+            }
+            screenshot-style "pretty" {
+                padding 24
+                blur { on; passes 4; noise 0.1; }
+            }
+            screenshot-style "Pretty" { padding 8; }
+            "#,
+        )
+        .unwrap();
+        let style = |index: usize| {
+            let Some(crate::Action::ScreenshotWindow(capture)) =
+                config.binds.0[index].press_action()
+            else {
+                panic!("expected screenshot-window")
+            };
+            capture.resolve_style(&config).unwrap()
+        };
+        let custom = style(0);
+        assert_eq!(edges(custom.padding.unwrap()), [12.; 4]);
+        let blur = custom.blur.unwrap();
+        assert!(blur.on);
+        assert_eq!(blur.passes, Some(4));
+        assert_eq!(blur.noise, Some(FloatOrInt(0.)));
+        let original = style(1);
+        assert_eq!(edges(original.padding.unwrap()), [24.; 4]);
+        assert_eq!(original.blur.unwrap().noise, Some(FloatOrInt(0.1)));
+        assert_eq!(edges(style(2).padding.unwrap()), [8.; 4]);
+        assert_eq!(style(3), WindowScreenshotRule::default());
     }
 
     #[test]
@@ -361,6 +426,7 @@ mod tests {
                     write_to_disk: false,
                     show_pointer: false,
                     path: None,
+                    style: None,
                     include_shadows: None,
                     clip_to_geometry: None,
                     window_background: Some(background.into()),

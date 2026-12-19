@@ -1123,7 +1123,7 @@ impl State {
                     .backend
                     .with_primary_renderer(|renderer| {
                         self.niri
-                            .screenshot_window(renderer, output, mapped, capture)
+                            .screenshot_window(renderer, output, mapped, *capture)
                     })
                     .context("no renderer available for window screenshot")?;
             }

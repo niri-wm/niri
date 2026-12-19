@@ -572,6 +572,82 @@ fn ipc_action(f: &mut Fixture, action: niri_ipc::Action) -> niri_ipc::Reply {
 }
 
 #[test]
+fn included_bind_can_use_a_style_defined_in_the_parent_file() {
+    let dir = xshell::Shell::new().unwrap().create_temp_dir().unwrap();
+    std::fs::write(
+        dir.path().join("binds.kdl"),
+        r#"binds { Alt+Print { screenshot-window style="pretty"; }; }"#,
+    )
+    .unwrap();
+    let config = Config::parse(
+        &dir.path().join("config.kdl"),
+        r#"
+        include "./binds.kdl"
+        screenshot-style "pretty" { padding 24; }
+        "#,
+    )
+    .config
+    .unwrap();
+    let Some(niri_config::Action::ScreenshotWindow(bind)) = config.binds.0[0].press_action() else {
+        panic!("expected screenshot-window")
+    };
+    let style = bind.resolve_style(&config).unwrap();
+    let pad = style.padding.unwrap();
+    assert_eq!([pad.top, pad.right, pad.bottom, pad.left], [24.; 4]);
+}
+
+#[test]
+fn ipc_window_style_overrides_rules_and_accepts_cli_overrides() {
+    use clap::Parser as _;
+
+    let config = Config::parse_mem(
+        r##"
+        screenshot { window-background "#000000"; }
+        window-rule {
+            screenshot { window-background "#ff0000"; padding-background "#0000ff"; }
+        }
+        screenshot-style "pretty" { padding 24; padding-background "#00ff00"; }
+        "##,
+    )
+    .unwrap();
+    let mut f = set_up(config);
+    let dir = xshell::Shell::new().unwrap().create_temp_dir().unwrap();
+    let path = dir.path().join("window.png");
+    let action = |style| {
+        niri_ipc::Action::try_parse_from([
+            "action",
+            "screenshot-window",
+            "--path",
+            path.to_str().unwrap(),
+            "--style",
+            style,
+            "--padding",
+            "12",
+        ])
+        .unwrap()
+    };
+
+    let err = ipc_action(&mut f, action("missing")).unwrap_err();
+    assert!(
+        err.contains(r#"unknown screenshot style "missing""#),
+        "{err}"
+    );
+    assert!(!path.exists());
+
+    ipc_action(&mut f, action("pretty")).unwrap();
+    let png = std::fs::read(path).unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!((info.width, info.height), (124, 124));
+    assert_eq!(&pixels[..4], &[0, 255, 0, 255]);
+    let center = 4 * (62 * 124 + 62);
+    assert_eq!(&pixels[center..center + 4], &[255, 0, 0, 255]);
+}
+
+#[test]
 fn ipc_waits_for_screenshot_writes_and_reports_failures() {
     use niri_ipc::{Action, Response};
 
@@ -587,6 +663,7 @@ fn ipc_waits_for_screenshot_writes_and_reports_failures() {
                     write_to_disk,
                     show_pointer: false,
                     path,
+                    style: None,
                     window_background: None,
                     padding: None,
                     padding_background: None,
@@ -686,6 +763,7 @@ fn hidden_workspace_has_no_wallpaper_crop() {
         write_to_disk: false,
         show_pointer: false,
         path: None,
+        style: None,
         window_background: Some("desktop".into()),
         padding: None,
         padding_background: None,
@@ -916,7 +994,7 @@ fn screenshot_blur_is_local_to_the_capture() {
     let Some(niri_config::Action::ScreenshotWindow(bind)) = config.binds.0[0].press_action() else {
         unreachable!()
     };
-    let style = bind.style;
+    let style = bind.resolve_style(&config).unwrap();
     let mut f = set_up(config);
     paint_wallpaper(
         &mut f,
@@ -982,7 +1060,11 @@ fn screenshot_blur_cli_overrides_only_requested_fields() {
     let niri_config::Action::ScreenshotWindow(capture) = action.try_into().unwrap() else {
         unreachable!()
     };
-    let blur = capture.style.blur.unwrap();
+    let blur = capture
+        .resolve_style(&Config::default())
+        .unwrap()
+        .blur
+        .unwrap();
     assert!(!blur.on && !blur.off);
     assert_eq!(blur.passes, None);
     assert_eq!(blur.offset, Some(FloatOrInt(2.5)));
