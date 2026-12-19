@@ -107,7 +107,7 @@ impl Niri {
             capture.send_notification,
             capture.path,
         )
-            .context("error saving screenshot")
+        .context("error saving screenshot")
     }
 
     pub(crate) fn render_window_screenshot(
