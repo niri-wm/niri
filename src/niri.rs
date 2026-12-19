@@ -2334,16 +2334,14 @@ impl State {
         self.cancel_pointing_grabs();
 
         self.backend.with_primary_renderer(|renderer| {
-            self.niri
-                .screenshot_ui
-                .open(
-                    renderer,
-                    screenshots,
-                    default_output,
-                    show_pointer,
-                    send_notification,
-                    path,
-                )
+            self.niri.screenshot_ui.open(
+                renderer,
+                screenshots,
+                default_output,
+                show_pointer,
+                send_notification,
+                path,
+            )
         });
 
         self.niri
@@ -2400,7 +2398,13 @@ impl State {
         self.backend.with_primary_renderer(|renderer| {
             match self.niri.screenshot_ui.capture(renderer) {
                 Ok((size, pixels)) => {
-                    if let Err(err) = self.niri.save_screenshot(size, pixels, write_to_disk, send_notification, path) {
+                    if let Err(err) = self.niri.save_screenshot(
+                        size,
+                        pixels,
+                        write_to_disk,
+                        send_notification,
+                        path,
+                    ) {
                         warn!("error saving screenshot: {err:?}");
                     }
                 }
