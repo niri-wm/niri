@@ -998,6 +998,25 @@ window-rule {
 }
 ```
 
+#### `screenshot`
+
+<sup>Since: next release</sup>
+
+Use `screenshot` to override the [window screenshot defaults](./Configuration:-Miscellaneous.md#screenshot) for matching windows. This rule captures foot with its shadow, the wallpaper behind it and a white margin.
+
+```kdl
+window-rule {
+    match app-id="foot"
+
+    screenshot {
+        window-background "desktop"
+        include-shadows true
+        padding 16
+        padding-background "#ffffff"
+    }
+}
+```
+
 #### `tiled-state`
 
 <sup>Since: 25.05</sup>
