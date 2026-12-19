@@ -1866,8 +1866,8 @@ impl State {
                 // FIXME: granular
                 self.niri.queue_redraw_all();
             }
-            Action::FocusWorkspaceDown(skip_animation) => {
-                self.niri.layout.switch_workspace_down(!skip_animation);
+            Action::FocusWorkspaceDown(skip_animation, output_ref) => {
+                self.niri.switch_workspace_down(!skip_animation, output_ref);
                 self.maybe_warp_cursor_to_focus();
                 self.niri.layer_shell_on_demand_focus = None;
                 // FIXME: granular
@@ -1883,8 +1883,8 @@ impl State {
                     }
                 }
             }
-            Action::FocusWorkspaceUp(skip_animation) => {
-                self.niri.layout.switch_workspace_up(!skip_animation);
+            Action::FocusWorkspaceUp(skip_animation, output_ref) => {
+                self.niri.switch_workspace_up(!skip_animation, output_ref);
                 self.maybe_warp_cursor_to_focus();
                 self.niri.layer_shell_on_demand_focus = None;
                 // FIXME: granular
@@ -1935,13 +1935,13 @@ impl State {
                 // FIXME: granular
                 self.niri.queue_redraw_all();
             }
-            Action::MoveWorkspaceDown => {
-                self.niri.layout.move_workspace_down();
+            Action::MoveWorkspaceDown(output_ref) => {
+                self.niri.move_workspace_down(output_ref);
                 // FIXME: granular
                 self.niri.queue_redraw_all();
             }
-            Action::MoveWorkspaceUp => {
-                self.niri.layout.move_workspace_up();
+            Action::MoveWorkspaceUp(output_ref) => {
+                self.niri.move_workspace_up(output_ref);
                 // FIXME: granular
                 self.niri.queue_redraw_all();
             }
