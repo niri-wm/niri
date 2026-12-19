@@ -550,6 +550,32 @@ binds {
 }
 ```
 
+<sup>Since: next release</sup> A `screenshot-window` bind can override [window screenshot settings](./Configuration:-Miscellaneous.md#screenshot) for a single capture. To share settings across bindings, define a [screenshot style](./Configuration:-Miscellaneous.md#screenshot-style).
+
+Alt+Print uses your defaults. Mod+Print uses the `pretty` style, which keeps niri's shadow and blurs the wallpaper behind the window. If the window has a `geometry-corner-radius` rule, the screenshot uses that radius too. Mod+Shift+Print halves the padding and turns off blur noise for this capture.
+
+```kdl
+screenshot-style "pretty" {
+    clip-to-geometry true
+    include-shadows true
+    window-background "desktop"
+    padding 24
+    padding-background "desktop"
+    blur { on; passes 4; noise 0.02; }
+}
+
+binds {
+    Alt+Print { screenshot-window; }
+    Mod+Print { screenshot-window style="pretty"; }
+    Mod+Shift+Print {
+        screenshot-window style="pretty" {
+            padding 12
+            blur { noise 0; }
+        }
+    }
+}
+```
+
 #### `toggle-keyboard-shortcuts-inhibit`
 
 <sup>Since: 25.02</sup>
