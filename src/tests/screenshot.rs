@@ -662,6 +662,8 @@ fn ipc_waits_for_screenshot_writes_and_reports_failures() {
                     id: None,
                     write_to_disk,
                     show_pointer: false,
+                    send_notification: true,
+                    send_notification: true,
                     path,
                     style: None,
                     window_background: None,
@@ -675,6 +677,8 @@ fn ipc_waits_for_screenshot_writes_and_reports_failures() {
                 Action::ScreenshotScreen {
                     write_to_disk,
                     show_pointer: false,
+                    send_notification: true,
+                    send_notification: true,
                     path,
                 }
             }
@@ -705,6 +709,7 @@ fn ipc_screen_capture_requires_an_unlocked_output() {
     let action = niri_ipc::Action::ScreenshotScreen {
         write_to_disk: true,
         show_pointer: false,
+        send_notification: true,
         path: None,
     };
     assert_eq!(
@@ -731,6 +736,7 @@ fn ipc_screenshot_uses_the_configured_path() {
     let action = niri_ipc::Action::ScreenshotScreen {
         write_to_disk: true,
         show_pointer: false,
+        send_notification: true,
         path: None,
     };
     f.niri().config.borrow_mut().screenshot_path.0 = Some(path.to_str().unwrap().to_owned());
@@ -762,6 +768,7 @@ fn hidden_workspace_has_no_wallpaper_crop() {
         id: Some(id),
         write_to_disk: false,
         show_pointer: false,
+        send_notification: true,
         path: None,
         style: None,
         window_background: Some("desktop".into()),
