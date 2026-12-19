@@ -663,7 +663,6 @@ fn ipc_waits_for_screenshot_writes_and_reports_failures() {
                     write_to_disk,
                     show_pointer: false,
                     send_notification: true,
-                    send_notification: true,
                     path,
                     style: None,
                     window_background: None,
@@ -677,7 +676,6 @@ fn ipc_waits_for_screenshot_writes_and_reports_failures() {
                 Action::ScreenshotScreen {
                     write_to_disk,
                     show_pointer: false,
-                    send_notification: true,
                     send_notification: true,
                     path,
                 }
