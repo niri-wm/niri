@@ -1,6 +1,15 @@
-use niri_config::Config;
+use niri_config::{Color, Config, ScreenshotBackground, ScreenshotPadding, WindowScreenshotRule};
+use smithay::utils::{Physical, Point, Size};
 
 use super::*;
+
+fn set_up_with_border(border_width: f64) -> Fixture {
+    let mut config = Config::default();
+    config.layout.border.off = false;
+    config.layout.border.width = border_width;
+    config.layout.focus_ring.off = true;
+    set_up(config)
+}
 
 fn set_up(config: Config) -> Fixture {
     let mut f = Fixture::with_config(config);
@@ -21,6 +30,159 @@ fn set_up(config: Config) -> Fixture {
     f.double_roundtrip(id);
 
     f
+}
+
+fn capture(
+    f: &mut Fixture,
+    rule: WindowScreenshotRule,
+) -> anyhow::Result<(Size<i32, Physical>, Vec<u8>)> {
+    let output = f.niri_output(1);
+    let state = f.niri_state();
+    let mapped = state.niri.layout.windows().next().unwrap().1;
+    state
+        .backend
+        .with_primary_renderer(|renderer| {
+            state
+                .niri
+                .render_window_screenshot(renderer, &output, mapped, false, rule)
+        })
+        .unwrap()
+}
+
+#[test]
+fn padding_preserves_window_transparency() {
+    let mut f = set_up_with_border(6.);
+    let (size, pixels) = capture(
+        &mut f,
+        WindowScreenshotRule {
+            padding: Some(ScreenshotPadding {
+                top: 18.,
+                right: 24.,
+                bottom: 30.,
+                left: 12.,
+            }),
+            padding_background: Some(ScreenshotBackground::Color(Color::from_rgba8_unpremul(
+                255, 0, 0, 128,
+            ))),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(size, Size::from((136, 148)));
+    let (pixels, remainder) = pixels.as_chunks::<4>();
+    assert!(remainder.is_empty());
+    assert_eq!(pixels.len(), 136 * 148);
+    for (i, pixel) in pixels.iter().enumerate() {
+        let (x, y) = (i % 136, i / 136);
+        let expected = if (12..112).contains(&x) && (18..118).contains(&y) {
+            [0, 0, 0, 0]
+        } else {
+            [128, 0, 0, 128]
+        };
+        assert_eq!(*pixel, expected, "at ({x}, {y})");
+    }
+}
+
+#[test]
+fn desktop_padding_is_only_outside_the_window() {
+    let mut f = set_up_with_border(6.);
+    let (size, pixels) = capture(
+        &mut f,
+        WindowScreenshotRule {
+            padding: Some("4.".parse().unwrap()),
+            padding_background: Some(ScreenshotBackground::Desktop),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(size, Size::from((108, 108)));
+    assert_eq!(pixels[3], 255);
+    assert_eq!(pixels[4 * (54 * 108 + 54) + 3], 0);
+}
+
+#[test]
+fn desktop_capture_after_unplug_during_move() {
+    let mut f = set_up(Config::default());
+    f.niri_complete_animations();
+    let output = f.niri_output(1);
+    let layout = &mut f.niri().layout;
+    let window = layout.focus().unwrap().window.clone();
+    assert!(layout.interactive_move_begin(window.clone(), &output, (60., 60.).into()));
+    assert!(layout.interactive_move_update(
+        &window,
+        (400., 0.).into(),
+        output.clone(),
+        (460., 60.).into(),
+    ));
+    assert!(layout.interactive_move_is_moving());
+    f.niri().remove_output(&output);
+    let rule = WindowScreenshotRule {
+        window_background: Some(ScreenshotBackground::Desktop),
+        ..Default::default()
+    };
+    let state = f.niri_state();
+    // The capture request still holds the old output even if the window was moved.
+    let mapped = state.niri.layout.windows().next().unwrap().1;
+    let error = state
+        .backend
+        .with_primary_renderer(|renderer| {
+            state
+                .niri
+                .render_window_screenshot(renderer, &output, mapped, false, rule)
+        })
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "cannot capture a window on a disconnected output"
+    );
+}
+
+#[test]
+fn wallpaper_origin_tracks_window_geometry() {
+    let mut f = set_up_with_border(6.);
+    let output = f.niri_output(1);
+    let other = f.niri_output(2);
+    let window = f.niri().layout.windows().next().unwrap().1.window.clone();
+    f.niri_complete_animations();
+
+    let layout = &mut f.niri().layout;
+    let tiled = layout
+        .active_workspace()
+        .unwrap()
+        .active_window_visual_rectangle()
+        .unwrap();
+    assert_eq!(
+        layout.window_pos_in_wallpaper(&output, &window),
+        Some(tiled.loc)
+    );
+    assert_eq!(layout.window_pos_in_wallpaper(&other, &window), None);
+
+    layout.toggle_window_floating(None);
+    f.niri_complete_animations();
+    let layout = &mut f.niri().layout;
+    let floating = layout
+        .active_workspace()
+        .unwrap()
+        .active_window_visual_rectangle()
+        .unwrap();
+    assert_eq!(
+        layout.window_pos_in_wallpaper(&output, &window),
+        Some(floating.loc)
+    );
+
+    let center = floating.loc + Point::from((50., 50.));
+    assert!(layout.interactive_move_begin(window.clone(), &output, center));
+    let cursor = Point::from((500., 400.));
+    assert!(layout.interactive_move_update(&window, cursor - center, other.clone(), cursor));
+    f.niri_complete_animations();
+    let layout = &f.niri().layout;
+    assert_eq!(layout.window_pos_in_wallpaper(&output, &window), None);
+    assert_eq!(
+        layout.window_pos_in_wallpaper(&other, &window),
+        Some(Point::from((450., 350.)))
+    );
 }
 
 #[test]
@@ -69,6 +231,9 @@ fn ipc_waits_for_screenshot_writes_and_reports_failures() {
                     write_to_disk,
                     show_pointer: false,
                     path,
+                    window_background: None,
+                    padding: None,
+                    padding_background: None,
                 }
             } else {
                 Action::ScreenshotScreen {
@@ -149,4 +314,184 @@ fn ipc_screenshot_uses_the_configured_path() {
     f.niri().config.borrow_mut().screenshot_path.0 = Some("invalid\0path".into());
     let error = ipc_action(&mut f, action).unwrap_err();
     assert!(error.contains("path must not contain nul bytes"), "{error}");
+}
+
+#[test]
+fn hidden_workspace_has_no_wallpaper_crop() {
+    let mut f = set_up_with_border(6.);
+    f.niri().layout.switch_workspace_down(false);
+    f.niri_complete_animations();
+    let id = f.niri().layout.windows().next().unwrap().1.id().get();
+    let action = niri_ipc::Action::ScreenshotWindow {
+        id: Some(id),
+        write_to_disk: false,
+        show_pointer: false,
+        path: None,
+        window_background: Some("desktop".into()),
+        padding: None,
+        padding_background: None,
+    };
+    let error = ipc_action(&mut f, action).unwrap_err();
+    assert_eq!(error, "cannot locate the window in its desktop wallpaper");
+    let (size, _) = capture(&mut f, WindowScreenshotRule::default()).unwrap();
+    assert_eq!(size, Size::from((100, 100)));
+}
+
+#[test]
+fn oversized_padding_is_rejected_before_rendering() {
+    let mut f = set_up_with_border(0.);
+    let rule = WindowScreenshotRule {
+        padding: Some("8192.".parse().unwrap()),
+        ..Default::default()
+    };
+    let error = capture(&mut f, rule).unwrap_err();
+    assert_eq!(error.to_string(), "window screenshot exceeds 64 megapixels");
+}
+
+#[test]
+fn saved_png_uses_straight_alpha() {
+    use std::io::Cursor;
+
+    let mut f = set_up_with_border(6.);
+    let (size, mut pixels) = capture(
+        &mut f,
+        WindowScreenshotRule {
+            padding: Some("1.".parse().unwrap()),
+            padding_background: Some("#ff000080".parse().unwrap()),
+            window_background: Some("#0000ff".parse().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mut encoded = Vec::new();
+    crate::utils::write_png_rgba8(&mut encoded, size.w as u32, size.h as u32, &mut pixels).unwrap();
+    let mut reader = png::Decoder::new(Cursor::new(encoded)).read_info().unwrap();
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!((info.width, info.height), (102, 102));
+    assert_eq!(&pixels[..4], &[255, 0, 0, 128]);
+    let center = 4 * (51 * 102 + 51);
+    assert_eq!(&pixels[center..center + 4], &[0, 0, 255, 255]);
+}
+
+fn paint_wallpaper(f: &mut Fixture, namespace: &str, size: (u16, u16), color: [u32; 4]) {
+    use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+    use smithay::reexports::wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+
+    use super::client::LayerConfigureProps;
+
+    let id = f.add_client();
+    f.niri_focus_output(1);
+    let layer = f
+        .client(id)
+        .create_layer(None, Layer::Background, namespace);
+    let surface = layer.surface.clone();
+    layer.set_configure_props(LayerConfigureProps {
+        anchor: Some(Anchor::Top | Anchor::Left),
+        size: Some((u32::from(size.0), u32::from(size.1))),
+        exclusive_zone: Some(-1),
+        ..Default::default()
+    });
+    layer.commit();
+    f.double_roundtrip(id);
+
+    let layer = f.client(id).layer(&surface);
+    layer.attach_rgba_buffer(color);
+    layer.set_size(size.0, size.1);
+    layer.ack_last_and_commit();
+    f.double_roundtrip(id);
+    f.niri_complete_animations();
+}
+
+#[test]
+fn desktop_capture_in_overview_samples_workspace_wallpaper() {
+    let mut f = set_up_with_border(6.);
+    paint_wallpaper(
+        &mut f,
+        "test-wallpaper",
+        (80, 1080),
+        [u32::MAX, 0, 0, u32::MAX],
+    );
+
+    let rule = WindowScreenshotRule {
+        window_background: Some(ScreenshotBackground::Desktop),
+        ..Default::default()
+    };
+    let (size, normal) = capture(&mut f, rule).unwrap();
+    assert_eq!(size, Size::from((100, 100)));
+    assert_eq!(&normal[..4], &[255, 0, 0, 255]);
+    assert_ne!(&normal[396..400], &[255, 0, 0, 255]);
+
+    assert!(f.niri().layout.open_overview());
+    f.niri_complete_animations();
+    assert!(f.niri().layout.overview_zoom() < 1.);
+    let (zoomed_size, overview) = capture(&mut f, rule).unwrap();
+    assert_eq!(zoomed_size, size);
+    assert_eq!(&overview[..4], &[255, 0, 0, 255]);
+    assert_eq!(overview, normal);
+}
+
+#[test]
+fn desktop_capture_keeps_backdrop_below_workspace_background() {
+    let config = Config::parse_mem(
+        r##"
+        layout { background-color "#0000ff80"; }
+        layer-rule {
+            match namespace="^test-backdrop$"
+            place-within-backdrop true
+        }
+        "##,
+    )
+    .unwrap();
+    let mut f = set_up(config);
+    paint_wallpaper(
+        &mut f,
+        "test-backdrop",
+        (1920, 1080),
+        [u32::MAX, 0, 0, u32::MAX],
+    );
+    let half = u32::MAX / 2 + 1;
+    paint_wallpaper(&mut f, "test-wallpaper", (80, 1080), [0, half, 0, half]);
+
+    let rule = WindowScreenshotRule {
+        window_background: Some(ScreenshotBackground::Desktop),
+        ..Default::default()
+    };
+    let matches = |actual: &[u8], expected: [u8; 4]| {
+        actual[3] == expected[3]
+            && actual[..3]
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| a.abs_diff(b) <= 1)
+    };
+    let assert_wallpaper = |pixels: &[u8]| {
+        // Drawing the green layer twice would raise its channel from 128 to about 192.
+        assert!(
+            matches(&pixels[396..400], [127, 0, 128, 255]),
+            "{:?}",
+            &pixels[396..400]
+        );
+        assert!(
+            matches(&pixels[..4], [63, 128, 64, 255]),
+            "{:?}",
+            &pixels[..4]
+        );
+    };
+
+    let (size, pixels) = capture(&mut f, rule).unwrap();
+    assert_eq!(size, Size::from((100, 100)));
+    assert_wallpaper(&pixels);
+
+    assert!(f.niri().layout.open_overview());
+    f.niri_complete_animations();
+    let (overview_size, overview) = capture(&mut f, rule).unwrap();
+    assert_eq!(overview_size, size);
+    assert_eq!(overview.len(), pixels.len());
+    assert_wallpaper(&overview);
+    assert!(overview
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(pixels.as_chunks::<4>().0)
+        .all(|(a, b)| matches(a, *b)));
 }

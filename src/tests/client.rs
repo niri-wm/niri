@@ -633,7 +633,11 @@ impl LayerSurface {
     }
 
     pub fn attach_new_buffer(&self) {
-        let buffer = self.spbm.create_u32_rgba_buffer(0, 0, 0, 0, &self.qh, ());
+        self.attach_rgba_buffer([0; 4]);
+    }
+
+    pub(super) fn attach_rgba_buffer(&self, [r, g, b, a]: [u32; 4]) {
+        let buffer = self.spbm.create_u32_rgba_buffer(r, g, b, a, &self.qh, ());
         self.surface.attach(Some(&buffer), 0, 0);
     }
 

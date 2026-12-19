@@ -309,6 +309,25 @@ pub enum Action {
         /// If `None`, the screenshot is saved according to the `screenshot-path` config setting.
         #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set))]
         path: Option<String>,
+
+        /// Background to draw behind the window.
+        ///
+        /// Accepts "transparent", "desktop", or a color. The desktop requires a visible workspace.
+        #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set))]
+        window_background: Option<String>,
+
+        /// Padding around the window in the screenshot.
+        ///
+        /// Use "32" for all sides, "24 32" for vertical and horizontal padding,
+        /// "10 20 30 40" for top, right, bottom and left, or "top=16 left=32".
+        #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set))]
+        padding: Option<String>,
+
+        /// Background for the padding area outside the window.
+        ///
+        /// Accepts "transparent", "desktop", or a color. The desktop requires a visible workspace.
+        #[cfg_attr(feature = "clap", arg(long, action = clap::ArgAction::Set))]
+        padding_background: Option<String>,
     },
     /// Enable or disable the keyboard shortcuts inhibitor (if any) for the focused surface.
     ToggleKeyboardShortcutsInhibit {},
