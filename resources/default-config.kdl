@@ -14,7 +14,10 @@ input {
 
             // For example:
             // layout "us,ru"
-            // options "grp:win_space_toggle,compose:ralt,ctrl:nocaps"
+            // options "compose:ralt,ctrl:nocaps"
+
+            // For switching layouts, it's better to use a niri release bind
+            // rather than an xkb option. Search below for switch-layout.
 
             // If this section is empty, niri will fetch xkb settings
             // from org.freedesktop.locale1. You can control these using
@@ -652,6 +655,13 @@ binds {
     // since it will switch twice upon pressing the hotkey (once by xkb, once by niri).
     // Mod+Space       { switch-layout "next"; }
     // Mod+Shift+Space { switch-layout "prev"; }
+
+    // You can also use a release bind to switch the layout.
+    // This is better than using an xkb option because this release bind
+    // still lets the applications use Alt+Shift+X hotkeys.
+    // Alt+Shift {
+    //     release { switch-layout "next"; }
+    // }
 
     Print { screenshot; }
     Ctrl+Print { screenshot-screen; }
