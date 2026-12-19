@@ -1221,6 +1221,8 @@ mod tests {
                 }
 
                 disable-power-key-handling
+                disable-power-on-monitors-by-pointer-move
+                disable-power-on-monitors-by-pointer-scroll
 
                 warp-mouse-to-focus
                 focus-follows-mouse
@@ -1633,6 +1635,8 @@ mod tests {
                     ),
                 },
                 disable_power_key_handling: true,
+                disable_power_on_monitors_by_pointer_move: true,
+                disable_power_on_monitors_by_pointer_scroll: true,
                 warp_mouse_to_focus: Some(
                     WarpMouseToFocus {
                         mode: None,
