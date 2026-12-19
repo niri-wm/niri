@@ -3264,7 +3264,7 @@ checksum = "e8e2fb0f499abb4d162f2bedad68f5ef91a1682b5a03596ddb67efd37768d100"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/Smithay/smithay.git?rev=82b88fd40dfe0c15bf2823d20964082911909d1c#82b88fd40dfe0c15bf2823d20964082911909d1c"
+source = "git+https://github.com/Smithay/smithay.git?rev=ac5991ed2ac4280bf2af99003f21279dc7a9275f#ac5991ed2ac4280bf2af99003f21279dc7a9275f"
 dependencies = [
  "aliasable",
  "appendlist",
@@ -3341,7 +3341,7 @@ dependencies = [
 [[package]]
 name = "smithay-drm-extras"
 version = "0.1.0"
-source = "git+https://github.com/Smithay/smithay.git?rev=82b88fd40dfe0c15bf2823d20964082911909d1c#82b88fd40dfe0c15bf2823d20964082911909d1c"
+source = "git+https://github.com/Smithay/smithay.git?rev=ac5991ed2ac4280bf2af99003f21279dc7a9275f#ac5991ed2ac4280bf2af99003f21279dc7a9275f"
 dependencies = [
  "drm",
  "libdisplay-info",
@@ -3663,7 +3663,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab27f167b093214c68413a2e0bcd318f0591af475597405ff68138ba0a433379"
 dependencies = [
  "cc",
- "windows-targets 0.52.6",
+ "windows-targets 0.48.5",
 ]
 
 [[package]]
@@ -4063,7 +4063,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
