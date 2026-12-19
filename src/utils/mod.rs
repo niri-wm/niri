@@ -313,12 +313,26 @@ pub fn make_screenshot_path(config: &Config) -> anyhow::Result<Option<PathBuf>> 
     Ok(Some(path))
 }
 
+/// Convert the renderer's premultiplied RGBA into straight-alpha PNG data in place.
 pub fn write_png_rgba8(
     w: impl Write,
     width: u32,
     height: u32,
-    pixels: &[u8],
+    pixels: &mut [u8],
 ) -> Result<(), png::EncodingError> {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        match alpha {
+            0 => pixel[..3].fill(0),
+            255 => (),
+            _ => {
+                for channel in &mut pixel[..3] {
+                    let value = (u32::from(*channel) * 255 + alpha / 2) / alpha;
+                    *channel = std::cmp::min(value, 255) as u8;
+                }
+            }
+        }
+    }
     let mut encoder = png::Encoder::new(w, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
@@ -610,6 +624,20 @@ pub fn cause_panic() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn png_encodes_straight_alpha() {
+        let mut pixels = [0, 0, 0, 0, 64, 32, 128, 128, 7, 42, 255, 255];
+        let mut png = Vec::new();
+        write_png_rgba8(&mut png, 3, 1, &mut pixels).unwrap();
+
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut decoded = [0; 12];
+        reader.next_frame(&mut decoded).unwrap();
+        assert_eq!(decoded, [0, 0, 0, 0, 128, 64, 255, 128, 7, 42, 255, 255]);
+    }
 
     #[test]
     fn test_clamp_preferring_top_left() {

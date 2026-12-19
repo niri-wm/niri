@@ -7104,7 +7104,7 @@ impl Niri {
     pub fn save_screenshot(
         &self,
         size: Size<i32, Physical>,
-        pixels: Vec<u8>,
+        mut pixels: Vec<u8>,
         write_to_disk: bool,
         send_notification: bool,
         path_arg: Option<String>,
@@ -7157,7 +7157,7 @@ impl Niri {
             let mut buf = vec![];
 
             let w = std::io::Cursor::new(&mut buf);
-            if let Err(err) = write_png_rgba8(w, size.w as u32, size.h as u32, &pixels) {
+            if let Err(err) = write_png_rgba8(w, size.w as u32, size.h as u32, &mut pixels) {
                 warn!("error encoding screenshot image: {err:?}");
                 return;
             }
@@ -7305,7 +7305,7 @@ impl Niri {
         let copy = renderer
             .map_texture(&mapping)
             .context("error mapping texture")?;
-        let pixels = copy.to_vec();
+        let mut pixels = copy.to_vec();
 
         let path = make_screenshot_path(&self.config.borrow())
             .ok()
@@ -7327,7 +7327,8 @@ impl Niri {
             };
 
             let w = std::io::BufWriter::new(file);
-            if let Err(err) = write_png_rgba8(w, geo.size.w as u32, geo.size.h as u32, &pixels) {
+            if let Err(err) = write_png_rgba8(w, geo.size.w as u32, geo.size.h as u32, &mut pixels)
+            {
                 warn!("error encoding screenshot image: {err:?}");
                 return;
             }
