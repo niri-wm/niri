@@ -234,6 +234,19 @@ pub struct SwitchAction {
     pub spawn: Vec<String>,
 }
 
+#[derive(knuffel::Decode, Debug, Clone, PartialEq)]
+pub struct WindowCapture {
+    #[knuffel(property, default = true)]
+    pub write_to_disk: bool,
+    #[knuffel(property, default = false)]
+    pub show_pointer: bool,
+    #[knuffel(property(name = "send-notification"), default = true)]
+    pub send_notification: bool,
+    // Only IPC can supply a path or window ID.
+    pub path: Option<String>,
+    pub id: Option<u64>,
+}
+
 // Remember to add new actions to the CLI enum too.
 #[derive(knuffel::Decode, Debug, Clone, PartialEq)]
 pub enum Action {
@@ -272,21 +285,7 @@ pub enum Action {
         // Path; not settable from knuffel
         Option<String>,
     ),
-    ScreenshotWindow(
-        #[knuffel(property(name = "write-to-disk"), default = true)] bool,
-        #[knuffel(property(name = "show-pointer"), default = false)] bool,
-        #[knuffel(property(name = "send-notification"), default = true)] bool,
-        // Path; not settable from knuffel
-        Option<String>,
-    ),
-    #[knuffel(skip)]
-    ScreenshotWindowById {
-        id: u64,
-        write_to_disk: bool,
-        show_pointer: bool,
-        send_notification: bool,
-        path: Option<String>,
-    },
+    ScreenshotWindow(WindowCapture),
     ToggleKeyboardShortcutsInhibit,
     CloseWindow,
     #[knuffel(skip)]
@@ -614,25 +613,30 @@ impl From<niri_ipc::Action> for Action {
                 path,
             } => Self::ScreenshotScreen(write_to_disk, show_pointer, send_notification, path),
             niri_ipc::Action::ScreenshotWindow {
-                id: None,
-                write_to_disk,
-                show_pointer,
-                send_notification,
-                path,
-            } => Self::ScreenshotWindow(write_to_disk, show_pointer, send_notification, path),
             niri_ipc::Action::ScreenshotWindow {
-                id: Some(id),
-                write_to_disk,
-                show_pointer,
-                send_notification,
-                path,
-            } => Self::ScreenshotWindowById {
                 id,
                 write_to_disk,
                 show_pointer,
                 send_notification,
                 path,
-            },
+            } => Self::ScreenshotWindow(WindowCapture {
+                write_to_disk,
+                show_pointer,
+                send_notification,
+                path,
+                id,
+            }),
+                id,
+                write_to_disk,
+                show_pointer,
+                send_notification,
+                path,
+            } => Self::ScreenshotWindow(WindowCapture {
+                write_to_disk,
+                show_pointer,
+                path,
+                id,
+            }),
             niri_ipc::Action::ToggleKeyboardShortcutsInhibit {} => {
                 Self::ToggleKeyboardShortcutsInhibit
             }

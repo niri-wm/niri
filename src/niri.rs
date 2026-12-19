@@ -7031,11 +7031,15 @@ impl Niri {
         renderer: &mut GlesRenderer,
         output: &Output,
         mapped: &Mapped,
-        write_to_disk: bool,
-        show_pointer: bool,
-        send_notification: bool,
-        path: Option<String>,
+        capture: niri_config::WindowCapture,
     ) -> anyhow::Result<()> {
+        let niri_config::WindowCapture {
+            write_to_disk,
+            show_pointer,
+            send_notification,
+            path,
+            id: _,
+        } = capture;
         let target = RenderTarget::ScreenCapture;
         if target.should_hide(mapped.rules().block_out_from) {
             // We won't have any elements to render. Saving a fully transparent picture is odd.

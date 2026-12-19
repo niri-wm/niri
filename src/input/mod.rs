@@ -3,6 +3,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use anyhow::Context as _;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::RegistrationToken;
 use input::event::gesture::GestureEventCoordinates as _;
@@ -960,8 +961,22 @@ impl State {
     }
 
     pub fn do_action(&mut self, action: Action, allow_when_locked: bool, time: InputTime) {
+        if let Err(err) = self.try_do_action(action, allow_when_locked, time) {
+            warn!("error executing action: {err:#}");
+        }
+    }
+
+    pub(crate) fn try_do_action(
+        &mut self,
+        action: Action,
+        allow_when_locked: bool,
+        time: InputTime,
+    ) -> anyhow::Result<()> {
         if self.niri.is_locked() && !(allow_when_locked || allowed_when_locked(&action)) {
-            return;
+            if matches!(action, Action::ScreenshotWindow(..)) {
+                anyhow::bail!("cannot capture a window while locked");
+            }
+            return Ok(());
         }
 
         if let Some(touch) = self.niri.seat.get_touch() {
@@ -972,7 +987,7 @@ impl State {
             Action::Quit(skip_confirmation) => {
                 if !skip_confirmation && self.niri.exit_confirm_dialog.show() {
                     self.niri.queue_redraw_all();
-                    return;
+                    return Ok(());
                 }
 
                 info!("quitting as requested");
@@ -995,7 +1010,7 @@ impl State {
             Action::PowerKeySuspend => {
                 // Don't let the key press that woke the system up put it right back to sleep.
                 if self.niri.should_ignore_power_key() {
-                    return;
+                    return Ok(());
                 }
 
                 self.do_action(Action::Suspend, allow_when_locked, time);
@@ -1065,7 +1080,7 @@ impl State {
             }
             Action::CancelScreenshot => {
                 if !self.niri.screenshot_ui.is_open() {
-                    return;
+                    return Ok(());
                 }
 
                 self.niri.screenshot_ui.close();
@@ -1082,47 +1097,26 @@ impl State {
                 self.open_screenshot_ui(show_cursor, send_notification, path);
                 self.niri.cancel_mru();
             }
-            Action::ScreenshotWindow(write_to_disk, show_pointer, send_notification, path) => {
-                let focus = self.niri.layout.focus_with_output();
-                if let Some((mapped, output)) = focus {
-                    self.backend.with_primary_renderer(|renderer| {
-                        if let Err(err) = self.niri.screenshot_window(
-                            renderer,
-                            output,
-                            mapped,
-                            write_to_disk,
-                            show_pointer,
-                            send_notification,
-                            path,
-                        ) {
-                            warn!("error taking screenshot: {err:?}");
-                        }
-                    });
-                }
+            Action::ScreenshotWindow(capture) => {
+                let (mapped, output) = if let Some(id) = capture.id {
+                    let (mapped, output) = self
+                        .niri
+                        .find_mapped_output_by_id(MappedId::specific(id))
+                        .with_context(|| format!("window {id} not found"))?;
+                    (mapped, output.context("window has no output")?)
+                } else {
+                    self.niri
+                        .layout
+                        .focus_with_output()
+                        .context("no focused window")?
+                };
+                self.backend
+                    .with_primary_renderer(|renderer| {
+                        self.niri.screenshot_window(renderer, output, mapped, capture)
+                    })
+                    .context("no renderer available for window screenshot")??;
             }
-            Action::ScreenshotWindowById {
-                id,
-                write_to_disk,
-                show_pointer,
-                send_notification,
-                path,
-            } => {
-                let id = MappedId::specific(id);
-                if let Some((mapped, Some(output))) = self.niri.find_mapped_output_by_id(id) {
-                    self.backend.with_primary_renderer(|renderer| {
-                        if let Err(err) = self.niri.screenshot_window(
-                            renderer,
-                            output,
-                            mapped,
-                            write_to_disk,
-                            show_pointer,
-                            send_notification,
-                            path,
-                        ) {
-                            warn!("error taking screenshot: {err:?}");
-                        }
-                    });
-                }
+
             }
             Action::ToggleKeyboardShortcutsInhibit => {
                 if let Some(inhibitor) = self.niri.keyboard_focus.surface().and_then(|surface| {
@@ -1729,7 +1723,7 @@ impl State {
             }
             Action::MoveWindowToWorkspace(reference, focus) => {
                 let Some((output, index)) = self.niri.resolve_workspace_reference(reference) else {
-                    return;
+                    return Ok(());
                 };
 
                 let activate = if focus {
@@ -1840,7 +1834,7 @@ impl State {
             }
             Action::MoveColumnToWorkspace(reference, focus) => {
                 let Some((output, index)) = self.niri.resolve_workspace_reference(reference) else {
-                    return;
+                    return Ok(());
                 };
 
                 if let Some(output) = output {
@@ -1903,7 +1897,7 @@ impl State {
             Action::FocusWorkspace(reference, skip_animation) => {
                 let animate = !skip_animation;
                 let Some((output, index)) = self.niri.resolve_workspace_reference(reference) else {
-                    return;
+                    return Ok(());
                 };
 
                 if let Some(output) = output {
@@ -2690,7 +2684,7 @@ impl State {
                     let id = MappedId::specific(id);
                     let window = self.niri.find_window_by_id(id);
                     if window.is_none() {
-                        return;
+                        return Ok(());
                     }
                     window
                 } else {
@@ -2910,7 +2904,7 @@ impl State {
                             "attempted to activate global shortcut {action} \
                              but gnome_shell is missing"
                         );
-                        return;
+                        return Ok(());
                     };
                     shell.activate_action(action, time, &mut self.niri.activation_state);
                 }
@@ -2925,7 +2919,7 @@ impl State {
                             "attempted to deactivate global shortcut {action} \
                              but gnome_shell is missing"
                         );
-                        return;
+                        return Ok(());
                     };
                     shell.deactivate_action(action, time, &mut self.niri.activation_state);
                 }
@@ -2950,6 +2944,7 @@ impl State {
                 }
             }
         }
+        Ok(())
     }
 
     fn move_window_to_new_workspace(
