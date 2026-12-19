@@ -7,11 +7,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::{env, io, process};
 
-use anyhow::Context;
+use anyhow::{bail, Context};
 use async_channel::{Receiver, Sender, TrySendError};
 use calloop::futures::Scheduler;
 use calloop::io::Async;
-use directories::BaseDirs;
 use futures_util::io::{AsyncReadExt, BufReader};
 use futures_util::{select_biased, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, FutureExt as _};
 use niri_config::OutputName;
@@ -81,7 +80,7 @@ impl IpcServer {
         let socket_path = if let Some(wayland_socket_name) = wayland_socket_name {
             let wayland_socket_name = wayland_socket_name.to_string_lossy();
             let socket_name = format!("niri.{wayland_socket_name}.{}.sock", process::id());
-            let mut socket_path = socket_dir();
+            let mut socket_path = socket_dir()?;
             socket_path.push(socket_name);
 
             let listener = UnixListener::bind(&socket_path).context("error binding socket")?;
@@ -146,12 +145,14 @@ impl Drop for IpcServer {
     }
 }
 
-fn socket_dir() -> PathBuf {
-    BaseDirs::new()
-        .as_ref()
-        .and_then(|x| x.runtime_dir())
-        .map(|x| x.to_owned())
-        .unwrap_or_else(env::temp_dir)
+fn socket_dir() -> anyhow::Result<PathBuf> {
+    // Follows the logic in ListeningSocket::bind().
+    let runtime_dir = env::var_os("XDG_RUNTIME_DIR").context("$XDG_RUNTIME_DIR is not set")?;
+    let runtime_dir = PathBuf::from(runtime_dir);
+    if !runtime_dir.is_absolute() {
+        bail!("$XDG_RUNTIME_DIR is not absolute: {runtime_dir:?}");
+    }
+    Ok(runtime_dir)
 }
 
 fn on_new_ipc_client(state: &mut State, stream: UnixStream) {
