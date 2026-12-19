@@ -2303,7 +2303,12 @@ impl State {
         self.niri.output_management_state.notify_changes(new_config);
     }
 
-    pub fn open_screenshot_ui(&mut self, show_pointer: bool, path: Option<String>) {
+    pub fn open_screenshot_ui(
+        &mut self,
+        show_pointer: bool,
+        send_notification: bool,
+        path: Option<String>,
+    ) {
         if self.niri.is_locked() || self.niri.screenshot_ui.is_open() {
             return;
         }
@@ -2331,7 +2336,14 @@ impl State {
         self.backend.with_primary_renderer(|renderer| {
             self.niri
                 .screenshot_ui
-                .open(renderer, screenshots, default_output, show_pointer, path)
+                .open(
+                    renderer,
+                    screenshots,
+                    default_output,
+                    show_pointer,
+                    send_notification,
+                    path,
+                )
         });
 
         self.niri
@@ -2374,15 +2386,21 @@ impl State {
     }
 
     pub fn confirm_screenshot(&mut self, write_to_disk: bool) {
-        let ScreenshotUi::Open { path, .. } = &mut self.niri.screenshot_ui else {
+        let ScreenshotUi::Open {
+            send_notification,
+            path,
+            ..
+        } = &mut self.niri.screenshot_ui
+        else {
             return;
         };
+        let send_notification = *send_notification;
         let path = path.take();
 
         self.backend.with_primary_renderer(|renderer| {
             match self.niri.screenshot_ui.capture(renderer) {
                 Ok((size, pixels)) => {
-                    if let Err(err) = self.niri.save_screenshot(size, pixels, write_to_disk, path) {
+                    if let Err(err) = self.niri.save_screenshot(size, pixels, write_to_disk, send_notification, path) {
                         warn!("error saving screenshot: {err:?}");
                     }
                 }
@@ -6955,6 +6973,7 @@ impl Niri {
         output: &Output,
         write_to_disk: bool,
         include_pointer: bool,
+        send_notification: bool,
         path: Option<String>,
     ) -> anyhow::Result<Option<ScreenshotWrite>> {
         let _span = tracy_client::span!("Niri::screenshot");
@@ -6985,7 +7004,7 @@ impl Niri {
             elements,
         )?;
 
-        self.save_screenshot(size, pixels, write_to_disk, path)
+        self.save_screenshot(size, pixels, write_to_disk, send_notification, path)
             .context("error saving screenshot")
     }
 
@@ -6994,6 +7013,7 @@ impl Niri {
         size: Size<i32, Physical>,
         mut pixels: Vec<u8>,
         write_to_disk: bool,
+        send_notification: bool,
         path_arg: Option<String>,
     ) -> anyhow::Result<Option<ScreenshotWrite>> {
         let create_parent = path_arg.is_none();
@@ -7090,10 +7110,13 @@ impl Niri {
                     .map(ToOwned::to_owned);
                 let _ = event_tx.send(path_string);
 
-                #[cfg(feature = "dbus")]
-                if let Err(err) = crate::utils::show_screenshot_notification(image_path.as_deref())
-                {
-                    warn!("error showing screenshot notification: {err:?}");
+                if send_notification {
+                    #[cfg(feature = "dbus")]
+                    if let Err(err) =
+                        crate::utils::show_screenshot_notification(image_path.as_deref())
+                    {
+                        warn!("error showing screenshot notification: {err:?}");
+                    }
                 }
             })
             .context("error starting screenshot thread")?;

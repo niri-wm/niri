@@ -619,19 +619,6 @@ impl TryFrom<niri_ipc::Action> for Action {
                 path,
             } => Self::ScreenshotScreen(write_to_disk, show_pointer, send_notification, path),
             niri_ipc::Action::ScreenshotWindow {
-            niri_ipc::Action::ScreenshotWindow {
-                id,
-                write_to_disk,
-                show_pointer,
-                send_notification,
-                path,
-            } => Self::ScreenshotWindow(WindowCapture {
-                write_to_disk,
-                show_pointer,
-                send_notification,
-                path,
-                id,
-            }),
                 id,
                 write_to_disk,
                 show_pointer,
@@ -659,6 +646,7 @@ impl TryFrom<niri_ipc::Action> for Action {
                 Self::ScreenshotWindow(Box::new(WindowCapture {
                     write_to_disk,
                     show_pointer,
+                    send_notification,
                     path,
                     id,
                     style,
