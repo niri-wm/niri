@@ -100,7 +100,13 @@ impl Niri {
             .map_err(anyhow::Error::msg)?;
         let (size, pixels) =
             self.render_window_screenshot(renderer, output, mapped, capture.show_pointer, options)?;
-        self.save_screenshot(size, pixels, capture.write_to_disk, capture.path)
+        self.save_screenshot(
+            size,
+            pixels,
+            capture.write_to_disk,
+            capture.send_notification,
+            capture.path,
+        )
             .context("error saving screenshot")
     }
 
