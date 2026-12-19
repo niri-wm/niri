@@ -230,6 +230,38 @@ mod tests {
     use crate::Config;
 
     #[test]
+    fn window_capture_binds_keep_separate_styles() {
+        let config = Config::parse_mem(
+            r#"
+            binds {
+                Alt+Print { screenshot-window; }
+                Mod+Print {
+                    screenshot-window write-to-disk=false {
+                        window-background "desktop"
+                    }
+                }
+            }
+        "#,
+        )
+        .unwrap();
+        let capture = |index: usize| {
+            let Some(crate::Action::ScreenshotWindow(capture)) =
+                config.binds.0[index].press_action()
+            else {
+                panic!("expected screenshot-window")
+            };
+            capture
+        };
+        let plain = capture(0);
+        assert!(plain.write_to_disk && !plain.show_pointer);
+        assert_eq!(plain.style, WindowScreenshotRule::default());
+        let styled = capture(1);
+        assert!(!styled.write_to_disk && !styled.show_pointer);
+        let style = styled.style;
+        assert_eq!(style.window_background, Some(ScreenshotBackground::Desktop));
+    }
+
+    #[test]
     fn screenshot_background_parses_named_and_hex_values() {
         assert_eq!(
             "transparent".parse::<ScreenshotBackground>().unwrap(),
@@ -269,6 +301,35 @@ mod tests {
         }
         assert!("top=10 invalid_param".parse::<ScreenshotPadding>().is_err());
         assert!("10 20 30".parse::<ScreenshotPadding>().is_err());
+    }
+
+    #[test]
+    fn reject_invalid_screenshot_options() {
+        for id in [None, Some(42)] {
+            for (background, padding, outside, message) in [
+                ("invalid", "1", "transparent", "invalid"),
+                ("desktop", "1 2 3", "transparent", "expected 1, 2, or 4"),
+                ("desktop", "left=NaN", "transparent", "out of range"),
+                ("desktop", "inf", "transparent", "out of range"),
+                ("desktop", "2147483647", "transparent", "out of range"),
+                ("desktop", "1", "invalid", "invalid"),
+            ] {
+                let action = niri_ipc::Action::ScreenshotWindow {
+                    id,
+                    write_to_disk: false,
+                    show_pointer: false,
+                    path: None,
+                    window_background: Some(background.into()),
+                    padding: Some(padding.into()),
+                    padding_background: Some(outside.into()),
+                };
+                let error = crate::Action::try_from(action).unwrap_err();
+                assert!(error.to_string().contains(message), "{error}");
+            }
+        }
+
+        assert!(Config::parse_mem("screenshot { padding 2147483647; }").is_err());
+        assert!(Config::parse_mem("screenshot { padding left=2147483647; }").is_err());
     }
 
     #[test]

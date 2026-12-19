@@ -245,6 +245,8 @@ pub struct WindowCapture {
     // Only IPC can supply a path or window ID.
     pub path: Option<String>,
     pub id: Option<u64>,
+    #[knuffel(flatten(child))]
+    pub style: crate::WindowScreenshotRule,
 }
 
 // Remember to add new actions to the CLI enum too.
@@ -591,9 +593,11 @@ pub enum Action {
     TestAction,
 }
 
-impl From<niri_ipc::Action> for Action {
-    fn from(value: niri_ipc::Action) -> Self {
-        match value {
+impl TryFrom<niri_ipc::Action> for Action {
+    type Error = miette::Error;
+
+    fn try_from(value: niri_ipc::Action) -> Result<Self, Self::Error> {
+        Ok(match value {
             niri_ipc::Action::Quit { skip_confirmation } => Self::Quit(skip_confirmation),
             niri_ipc::Action::ChangeVt { vt } => Self::ChangeVt(vt),
             niri_ipc::Action::PowerOffMonitors {} => Self::PowerOffMonitors,
@@ -631,12 +635,26 @@ impl From<niri_ipc::Action> for Action {
                 show_pointer,
                 send_notification,
                 path,
-            } => Self::ScreenshotWindow(WindowCapture {
-                write_to_disk,
-                show_pointer,
-                path,
-                id,
-            }),
+                window_background,
+                padding,
+                padding_background,
+            } => {
+                let style = crate::WindowScreenshotRule {
+                    window_background: window_background.as_deref().map(str::parse).transpose()?,
+                    padding: padding.as_deref().map(str::parse).transpose()?,
+                    padding_background: padding_background
+                        .as_deref()
+                        .map(str::parse)
+                        .transpose()?,
+                };
+                Self::ScreenshotWindow(WindowCapture {
+                    write_to_disk,
+                    show_pointer,
+                    path,
+                    id,
+                    style,
+                })
+            }
             niri_ipc::Action::ToggleKeyboardShortcutsInhibit {} => {
                 Self::ToggleKeyboardShortcutsInhibit
             }
@@ -973,7 +991,7 @@ impl From<niri_ipc::Action> for Action {
             niri_ipc::Action::UnsetWindowUrgent { id } => Self::UnsetWindowUrgent(id),
             niri_ipc::Action::LoadConfigFile { path } => Self::LoadConfigFile(path),
             niri_ipc::Action::ForceSendFrameCallbacks {} => Self::ForceSendFrameCallbacks,
-        }
+        })
     }
 }
 
