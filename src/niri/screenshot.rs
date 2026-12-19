@@ -1,8 +1,11 @@
 use niri_config::utils::MergeWith as _;
-use niri_config::{ScreenshotBackground, ScreenshotPadding, WindowCapture, WindowScreenshotRule};
+use niri_config::{
+    Screenshot, ScreenshotBackground, ScreenshotPadding, WindowCapture, WindowScreenshotRule,
+};
 
 use super::*;
 use crate::layout::LayoutElementRenderElement;
+use crate::render_helpers::shadow::ShadowRenderElement;
 
 impl Niri {
     fn render_desktop_background<R: NiriRenderer>(
@@ -56,6 +59,29 @@ impl Niri {
             Kind::Unspecified,
         );
         push(backdrop.into());
+    }
+
+    fn render_screenshot_shadow(
+        &self,
+        renderer: &mut GlesRenderer,
+        mapped: &Mapped,
+        win_loc: Point<f64, Logical>,
+        style: Screenshot,
+        push: &mut dyn FnMut(ShadowRenderElement),
+    ) {
+        if !style.include_shadows {
+            return;
+        }
+        let Some(tile) = self.layout.find_tile_for_window(&mapped.window) else {
+            return;
+        };
+        let draw_behind_window = match style.window_background {
+            ScreenshotBackground::Transparent => false,
+            ScreenshotBackground::Color(color) => color.a > 0.,
+            ScreenshotBackground::Desktop => true,
+        };
+        let is_active = self.layout.window_has_active_decorations(&mapped.window);
+        tile.render_shadow(renderer, win_loc, is_active, draw_behind_window, push);
     }
 
     pub(crate) fn screenshot_window(
@@ -142,13 +168,18 @@ impl Niri {
             &mut |elem| window_elements.push(elem.into()),
         );
         mapped.render_normal(ctx.r(), win_loc, scale, alpha, &mut |elem| {
-            if let Some(elem) = CropRenderElement::from_element(elem, scale, win_geo_phys) {
+            if resolved.include_shadows {
+                window_elements.push(elem.into());
+            } else if let Some(elem) = CropRenderElement::from_element(elem, scale, win_geo_phys) {
                 window_elements.push(elem.into());
             }
         });
 
         let mut backdrop = Vec::new();
-        let base_geo = encompassing_geo(scale, window_elements.iter());
+        self.render_screenshot_shadow(ctx.renderer, mapped, win_loc, resolved, &mut |elem| {
+            backdrop.push(elem.into());
+        });
+        let base_geo = encompassing_geo(scale, window_elements.iter().chain(backdrop.iter()));
         let canvas = screenshot_canvas(base_geo, resolved.padding, scale)?;
         let padding = if resolved.padding_background == ScreenshotBackground::Transparent {
             Vec::new()
@@ -284,6 +315,7 @@ smithay::backend::renderer::element::render_elements! {
     Layout = LayoutElementRenderElement<GlesRenderer>,
     ClippedWindow = CropRenderElement<LayoutElementRenderElement<GlesRenderer>>,
     Pointer = RelocateRenderElement<PointerRenderElements<GlesRenderer>>,
+    Shadow = ShadowRenderElement,
     SolidColor = SolidColorRenderElement,
     Desktop = CropRenderElement<&'a DesktopElement>,
 }

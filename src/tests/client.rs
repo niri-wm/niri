@@ -15,6 +15,8 @@ use smithay::reexports::wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::
 use smithay::reexports::wayland_protocols::wp::single_pixel_buffer;
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay::reexports::wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
+use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_positioner::XdgPositioner;
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
@@ -983,6 +985,27 @@ impl Dispatch<XdgSurface, ()> for State {
             }
             _ => unreachable!(),
         }
+    }
+}
+
+wayland_client::delegate_noop!(State: ignore XdgPopup);
+wayland_client::delegate_noop!(State: XdgPositioner);
+
+pub(super) struct Popup;
+
+impl Dispatch<XdgSurface, Popup> for State {
+    fn event(
+        _state: &mut Self,
+        surface: &XdgSurface,
+        event: xdg_surface::Event,
+        _data: &Popup,
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
+        let xdg_surface::Event::Configure { serial } = event else {
+            unreachable!();
+        };
+        surface.ack_configure(serial);
     }
 }
 

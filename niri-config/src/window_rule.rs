@@ -108,6 +108,8 @@ pub enum VrrRule {
 pub struct WindowScreenshotRule {
     #[knuffel(child, unwrap(argument))]
     pub window_background: Option<ScreenshotBackground>,
+    #[knuffel(child, unwrap(argument))]
+    pub include_shadows: Option<bool>,
     #[knuffel(child)]
     pub padding: Option<ScreenshotPadding>,
     #[knuffel(child, unwrap(argument))]
@@ -116,7 +118,13 @@ pub struct WindowScreenshotRule {
 
 impl MergeWith<Self> for WindowScreenshotRule {
     fn merge_with(&mut self, part: &Self) {
-        merge_clone_opt!((self, part), window_background, padding, padding_background,);
+        merge_clone_opt!(
+            (self, part),
+            window_background,
+            include_shadows,
+            padding,
+            padding_background,
+        );
     }
 }
 

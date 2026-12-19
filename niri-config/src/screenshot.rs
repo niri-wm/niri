@@ -206,6 +206,7 @@ where
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Screenshot {
     pub window_background: ScreenshotBackground,
+    pub include_shadows: bool,
     pub padding: ScreenshotPadding,
     pub padding_background: ScreenshotBackground,
 }
@@ -220,7 +221,13 @@ pub(super) struct ScreenshotPart {
 
 impl MergeWith<WindowScreenshotRule> for Screenshot {
     fn merge_with(&mut self, rule: &WindowScreenshotRule) {
-        merge_clone!((self, rule), window_background, padding, padding_background,);
+        merge_clone!(
+            (self, rule),
+            window_background,
+            include_shadows,
+            padding,
+            padding_background,
+        );
     }
 }
 
@@ -237,6 +244,7 @@ mod tests {
                 Alt+Print { screenshot-window; }
                 Mod+Print {
                     screenshot-window write-to-disk=false {
+                        include-shadows true
                         window-background "desktop"
                     }
                 }
@@ -258,6 +266,7 @@ mod tests {
         let styled = capture(1);
         assert!(!styled.write_to_disk && !styled.show_pointer);
         let style = styled.style;
+        assert_eq!(style.include_shadows, Some(true));
         assert_eq!(style.window_background, Some(ScreenshotBackground::Desktop));
     }
 
@@ -392,6 +401,7 @@ mod tests {
                     write_to_disk: false,
                     show_pointer: false,
                     path: None,
+                    include_shadows: None,
                     window_background: Some(background.into()),
                     padding: Some(padding.into()),
                     padding_background: Some(outside.into()),
@@ -412,6 +422,7 @@ mod tests {
             screenshot {
                 path "~/Pictures/Custom/shot.png"
                 window-background "desktop"
+                include-shadows true
                 padding 32
                 padding-background "#123456"
             }
@@ -427,6 +438,7 @@ mod tests {
             config.screenshot.window_background,
             ScreenshotBackground::Desktop
         );
+        assert!(config.screenshot.include_shadows);
         assert_eq!(edges(config.screenshot.padding), [32.; 4]);
         assert_eq!(
             config.screenshot.padding_background,
@@ -480,6 +492,7 @@ mod tests {
                 match app-id="test-app"
                 screenshot {
                     window-background "wallpaper"
+                    include-shadows false
                     padding 16 24
                     padding-background "transparent"
                 }
@@ -493,6 +506,7 @@ mod tests {
             rule.screenshot.window_background,
             Some(ScreenshotBackground::Desktop)
         );
+        assert_eq!(rule.screenshot.include_shadows, Some(false));
         assert_eq!(
             rule.screenshot.padding.map(edges),
             Some([16., 24., 16., 24.])
@@ -509,7 +523,7 @@ mod tests {
             r##"
             screenshot { window-background "#ffffff"; padding 8; padding-background "#ff0000"; }
             window-rule { screenshot { window-background "desktop"; padding 24; }; }
-            window-rule { screenshot { padding-background "#010203"; }; }
+            window-rule { screenshot { include-shadows true; padding-background "#010203"; }; }
             "##,
         )
         .unwrap();
@@ -525,6 +539,7 @@ mod tests {
         screenshot.merge_with(&config.window_rules[1].screenshot);
 
         assert_eq!(screenshot.window_background, ScreenshotBackground::Desktop);
+        assert!(screenshot.include_shadows);
         assert_eq!(edges(screenshot.padding), [24.; 4]);
         assert_eq!(
             screenshot.padding_background,
