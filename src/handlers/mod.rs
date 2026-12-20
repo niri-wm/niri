@@ -672,12 +672,13 @@ impl ForeignToplevelHandler for State {
             self.niri.layout.activate_window(&window);
             self.niri.layer_shell_on_demand_focus = None;
             self.update_keyboard_focus();
-            // Explicit grabs can treat a warp as user motion.
+
+            // A warp can start a drag or resize. An ordinary click is safe.
             let pointer = self.niri.seat.get_pointer().unwrap();
-            let explicit_grab = pointer
-                .with_grab(|_, grab| !grab.is::<ClickGrab<_>>())
-                .unwrap_or(false);
-            if !self.niri.layout.interactive_move_is_active() && !explicit_grab {
+            let can_warp = pointer
+                .with_grab(|_, grab| grab.is::<ClickGrab<_>>())
+                .unwrap_or(true);
+            if can_warp && !self.niri.layout.interactive_move_is_active() {
                 self.maybe_warp_cursor_to_focus();
             }
             self.niri.queue_redraw_all();
