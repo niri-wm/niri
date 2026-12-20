@@ -1490,7 +1490,10 @@ impl State {
                 let output = output.cloned();
                 let window = mapped.window.clone();
                 self.niri.layout.update_window(&window, None);
-                self.queue_window_redraw(toplevel.wl_surface(), output);
+
+                if let Some(output) = output {
+                    self.niri.queue_redraw(&output);
+                }
             }
         }
     }
