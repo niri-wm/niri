@@ -244,7 +244,7 @@ impl PointerWarpHandler for State {
             return;
         }
 
-        // Like Mutter, accept any surface in the subsurface tree of the pointer focus.
+        // Accept any surface in the subsurface tree of the pointer focus.
         let Some(focused) = handle.current_focus() else {
             return;
         };
@@ -285,8 +285,10 @@ impl PointerWarpHandler for State {
         };
         let target = focused_origin - focused_offset + target_offset + pos;
 
+        let under = self.niri.contents_under(target);
+        let target_surface = under.surface.as_ref().map(|(surface, _)| surface);
+
         // Check that we're not trying to warp outside an active pointer constraint.
-        let mut confined = false;
         let allowed = with_pointer_constraint(&focused, &handle, |constraint| {
             let Some(constraint) = constraint.filter(|c| c.is_active()) else {
                 return true;
@@ -294,7 +296,13 @@ impl PointerWarpHandler for State {
             match &*constraint {
                 PointerConstraint::Locked(_) => false,
                 PointerConstraint::Confined(confine) => {
-                    confined = true;
+                    // A surface with pointer confinement can have an input-region hole in the
+                    // middle which a confinement region check can miss. Check the point contents
+                    // surface to catch this.
+                    if target_surface != Some(&focused) {
+                        return false;
+                    };
+
                     let local = (target - focused_origin).to_i32_round();
                     confine.region().is_none_or(|region| region.contains(local))
                 }
@@ -309,19 +317,17 @@ impl PointerWarpHandler for State {
         let Some((ref_output, _)) = self.niri.output_under(ref_loc) else {
             return;
         };
-        if self.niri.output_under(target).map(|(o, _)| o) != Some(ref_output) {
+        if under.output.as_ref() != Some(ref_output) {
             return;
         }
 
         // Outside an implicit grab the warp changes pointer focus, so it must not land on
-        // another client, on compositor UI or outside the input region, nor escape confinement.
+        // another client, on compositor UI or outside the input region.
         if !in_click_grab {
-            let Some((target_surface, _)) = self.niri.contents_under(target).surface else {
+            let Some(target_surface) = target_surface else {
                 return;
             };
-            if target_surface.client() != focused.client()
-                || (confined && target_surface != focused)
-            {
+            if target_surface.client() != focused.client() {
                 return;
             }
         }
