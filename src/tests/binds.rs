@@ -858,9 +858,7 @@ fn layouts() {
     -AC10  47 XK_dead_acute
     ");
 
-    // We require the modifiers to match the bind for it to trigger.
-    // So Ctrl-? cannot be triggered on us-qwerty since entering ? necessarily requires a Shift.
-    // If you spell out Shift like Super-Shift-?, it should be triggerable.
+    // US '?' needs Shift, whether or not the bind includes it.
     let c = r#"
     input {
         keyboard {
@@ -888,9 +886,8 @@ fn layouts() {
         surface key pressed: 42
         surface modifiers: depressed=5, latched=0, locked=0, group=0
     +AB10  61 XK_question
-        surface key pressed: 53
+        niri test-action
     -AB10  61 XK_question
-        surface key released: 53
     ");
     assert_snapshot!(run(c, "+LWIN +LFSH +AB10 -AB10"),
     @"
@@ -905,8 +902,7 @@ fn layouts() {
     -AB10  61 XK_question
     ");
 
-    // The BÉPO example from the docs. The key should be bindable by both « and < trigger.
-    // But you have to spell out Mod5 since niri requires all modifiers be spelled.
+    // On BÉPO, AltGr+« produces <.
     let c = r#"
     input {
         keyboard {
