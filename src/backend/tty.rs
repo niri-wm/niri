@@ -2101,6 +2101,12 @@ impl Tty {
         }
     }
 
+    pub fn cleanup_texture_cache(&mut self) {
+        if let Err(err) = self.gpu_manager.cleanup_texture_cache() {
+            warn!("error cleaning up renderer cache: {err:?}");
+        }
+    }
+
     pub fn get_gamma_size(&self, output: &Output) -> anyhow::Result<u32> {
         let tty_state = output.user_data().get::<TtyOutputState>().unwrap();
         let crtc = tty_state.crtc;

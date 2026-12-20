@@ -450,6 +450,12 @@ impl Winit {
         }
     }
 
+    pub fn cleanup_texture_cache(&mut self) {
+        if let Err(err) = self.backend.renderer().cleanup_texture_cache() {
+            warn!("error cleaning up renderer cache: {err:?}");
+        }
+    }
+
     pub fn ipc_outputs(&self) -> Arc<Mutex<IpcOutputMap>> {
         self.ipc_outputs.clone()
     }

@@ -162,6 +162,15 @@ impl Backend {
         }
     }
 
+    pub fn cleanup_texture_cache(&mut self) {
+        let _span = tracy_client::span!("Backend::cleanup_texture_cache");
+        match self {
+            Backend::Tty(tty) => tty.cleanup_texture_cache(),
+            Backend::Winit(winit) => winit.cleanup_texture_cache(),
+            Backend::Headless(_) => (),
+        }
+    }
+
     pub fn ipc_outputs(&self) -> Arc<Mutex<IpcOutputMap>> {
         match self {
             Backend::Tty(tty) => tty.ipc_outputs(),
