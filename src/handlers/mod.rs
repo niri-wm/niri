@@ -258,7 +258,8 @@ impl PointerWarpHandler for State {
         else {
             return;
         };
-        if !(0. <= pos.x && pos.x < f64::from(size.w) && 0. <= pos.y && pos.y < f64::from(size.h)) {
+        let size = size.to_f64();
+        if !(0. <= pos.x && pos.x < size.w && 0. <= pos.y && pos.y < size.h) {
             return;
         }
 
@@ -284,6 +285,7 @@ impl PointerWarpHandler for State {
         };
         let target = focused_origin - focused_offset + target_offset + pos;
 
+        // Check that we're not trying to warp outside an active pointer constraint.
         let mut confined = false;
         let allowed = with_pointer_constraint(&focused, &handle, |constraint| {
             let Some(constraint) = constraint.filter(|c| c.is_active()) else {
@@ -302,6 +304,8 @@ impl PointerWarpHandler for State {
             return;
         }
 
+        // Check that we're not trying to warp to a different output (when part of a surface is
+        // off-screen).
         let Some((ref_output, _)) = self.niri.output_under(ref_loc) else {
             return;
         };
@@ -315,7 +319,8 @@ impl PointerWarpHandler for State {
             let Some((target_surface, _)) = self.niri.contents_under(target).surface else {
                 return;
             };
-            if target_surface.client() != focused.client() || confined && target_surface != focused
+            if target_surface.client() != focused.client()
+                || (confined && target_surface != focused)
             {
                 return;
             }
