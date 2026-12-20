@@ -5029,3 +5029,30 @@ fn interactive_move_shadow_padding_boundary() {
 
     layout.interactive_move_end(&0);
 }
+
+#[test]
+fn interactive_move_ignores_windowed_fullscreen_toggle() {
+    let mut layout = Layout::default();
+    let output = add_test_output(&mut layout, 1, Point::from((0, 0)), (1920, 1080), 1.0);
+    layout.add_window(
+        TestWindow::new(TestWindowParams::new(0)),
+        AddWindowTarget::Output(&output),
+        None,
+        None,
+        false,
+        false,
+        ActivateWindow::default(),
+    );
+
+    layout.interactive_move_begin(0, &output, Point::from((100., 100.)));
+    assert!(layout.interactive_move_update(
+        &0,
+        Point::from((300., 0.)),
+        output.clone(),
+        Point::from((400., 100.)),
+    ));
+    layout.toggle_windowed_fullscreen(&0);
+
+    let moving = layout.interactive_move.as_ref().unwrap().moving().unwrap();
+    assert!(!moving.tile.window().is_pending_windowed_fullscreen());
+}
