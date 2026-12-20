@@ -2812,3 +2812,154 @@ fn hotkey_recommit_while_held() {
         surface modifiers: depressed=0, latched=0, locked=0, group=0
     ");
 }
+
+const US_XKB: &str = r#"layout "us"; variant "basic"; options "caps:capslock""#;
+
+fn xkb_config(xkb: &str, binds: &str) -> String {
+    format!(
+        r#"
+        input {{
+            keyboard {{
+                xkb {{
+                    rules "evdev"
+                    model "pc105"
+                    {xkb}
+                }}
+            }}
+        }}
+        binds {{
+            {binds}
+        }}
+        "#
+    )
+}
+
+#[test]
+fn hotkeys_keep_explicit_modifiers() {
+    use smithay::input::keyboard::keysyms::{KEY_equal, KEY_plus};
+
+    let input = "+LWIN +LFSH +AE12 -AE12";
+    let bind = |state: &State| state.bind_key_hotkey(KEY_plus, HotkeyModifiers::Super);
+    let events = run_hotkeys(&xkb_config(US_XKB, ""), bind, input);
+    assert!(events.contains("hotkey bound"), "{events}");
+    assert!(events.contains("surface key pressed: 13\n"), "{events}");
+    assert!(!events.contains("hotkey triggered"), "{events}");
+
+    let config = xkb_config(US_XKB, "Mod+plus { close-window; }");
+    let events = run_hotkeys(&config, bind, input);
+    assert!(events.contains("hotkey denied"), "{events}");
+    assert!(events.contains("niri test-action"), "{events}");
+
+    let bind = |state: &State| {
+        state.bind_key_hotkey(KEY_equal, HotkeyModifiers::Super | HotkeyModifiers::Shift)
+    };
+    let events = run_hotkeys(&config, bind, input);
+    assert!(events.contains("hotkey triggered"), "{events}");
+    assert!(!events.contains("niri test-action"), "{events}");
+}
+
+#[test]
+fn consumed_modifiers_keep_shift_for_letters() {
+    let c = xkb_config(US_XKB, "Mod+Q { close-window; }");
+    for (caps, symbol) in [("", "XK_Q"), ("+CAPS -CAPS ", "XK_q")] {
+        let events = run(&c, &format!("{caps}+LWIN +LFSH +AD01 -AD01"));
+        assert!(events.contains(symbol), "{events}");
+        assert!(events.contains("surface key pressed: 16\n"), "{events}");
+        assert!(!events.contains("niri test-action"), "{events}");
+    }
+}
+
+#[test]
+fn consumed_modifiers_keep_explicit_binds() {
+    // Pass-through distinguishes the explicit bind from the fallback.
+    for key in ["plus", "equal"] {
+        let binds = format!(
+            "Mod+plus {{ close-window; }}\nMod+Shift+{key} pass-through=true {{ close-window; }}"
+        );
+        let events = run(&xkb_config(US_XKB, &binds), "+LWIN +LFSH +AE12 -AE12");
+        assert!(events.contains("niri test-action"), "{events}");
+        assert!(events.contains("surface key pressed: 13\n"), "{events}");
+    }
+}
+
+#[test]
+fn consumed_modifiers_match_translated_keysyms() {
+    let input = "+LWIN +LFSH +AE12 -AE12";
+    let plus = xkb_config(US_XKB, "Mod+plus { close-window; }");
+    let equal = xkb_config(US_XKB, "Mod+equal { close-window; }");
+    assert!(run(&plus, input).contains("niri test-action"));
+    let events = run(&equal, input);
+    assert!(events.contains("surface key pressed: 13\n"), "{events}");
+    assert!(!events.contains("niri test-action"), "{events}");
+}
+
+#[test]
+fn consumed_modifiers_altgr() {
+    let c = xkb_config(
+        r#"layout "fr"; variant "bepo"; options """#,
+        "Mod+bar { close-window; }; Mod+Up { focus-window-up; }",
+    );
+    assert!(run(&c, "+LWIN +RALT +AD01 -AD01").contains("niri test-action"));
+    assert!(!run(&c, "+LWIN +RALT +UP -UP").contains("niri test-action"));
+}
+
+#[test]
+fn consumed_modifiers_keep_unrelated_modifiers() {
+    for (layout, symbol, keys, extra) in [
+        ("de", "EuroSign", "+RALT +AD03 -AD03", "+LFSH"),
+        ("gb", "sterling", "+LFSH +AE03 -AE03", "+RALT"),
+    ] {
+        let xkb = format!(
+            r#"layout "us,{layout}"; variant "basic,basic"; options "grp:lalt_toggle,caps:capslock""#
+        );
+        let c = xkb_config(&xkb, &format!("Mod+{symbol} {{ close-window; }}"));
+        let prefix = "+LALT -LALT +CAPS -CAPS +LWIN";
+        let events = run(&c, &format!("{prefix} {keys}"));
+        assert!(events.contains("niri test-action"), "{events}");
+
+        let events = run(&c, &format!("{prefix} {extra} {keys}"));
+        assert!(events.contains(symbol), "{events}");
+        assert!(!events.contains("niri test-action"), "{events}");
+    }
+}
+
+#[test]
+fn consumed_modifiers_level5() {
+    let c = xkb_config(
+        r#"layout "de"; variant "neo"; options """#,
+        "Mod+Up { close-window; }",
+    );
+    assert!(run(&c, "+LWIN +RALT +AD03 -AD03").contains("niri test-action"));
+    let events = run(&c, "+LWIN +LFSH +RALT +AD03 -AD03");
+    assert!(events.contains("XK_Up"), "{events}");
+    assert!(!events.contains("niri test-action"), "{events}");
+}
+
+#[test]
+fn consumed_modifiers_copilot() {
+    let keymap = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/copilot.xkb");
+    let c = xkb_config(
+        &format!("{US_XKB}; file {keymap:?}"),
+        "XF86Assistant { close-window; }; XF86TouchpadOff pass-through=true { close-window; }",
+    );
+
+    // Some keyboards send Super+Shift+F23 for the Copilot key.
+    let events = run(&c, "+LWIN +LFSH +FK23 -FK23");
+    assert!(events.contains("XF86XK_Assistant"), "{events}");
+    assert!(events.contains("niri test-action"), "{events}");
+    assert!(!events.contains("surface key pressed: 193\n"), "{events}");
+
+    let events = run(&c, "+FK23 -FK23");
+    assert!(events.contains("XF86XK_TouchpadOff"), "{events}");
+    assert!(events.contains("niri test-action"), "{events}");
+
+    for input in [
+        "+LFSH +FK23 -FK23",
+        "+LWIN +FK23 -FK23",
+        "+LCTL +LWIN +LFSH +FK23 -FK23",
+    ] {
+        let events = run(&c, input);
+        assert!(events.contains("surface key pressed: 193\n"), "{events}");
+        assert!(!events.contains("niri test-action"), "{events}");
+    }
+}
