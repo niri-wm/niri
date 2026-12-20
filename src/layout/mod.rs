@@ -3758,11 +3758,6 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn toggle_windowed_fullscreen(&mut self, id: &W::Id) {
-        if matches!(&self.interactive_move, Some(InteractiveMoveState::Moving(m)) if m.tile.window().id() == id)
-        {
-            return;
-        }
-
         let (_, window) = self.windows().find(|(_, win)| win.id() == id).unwrap();
         if window.pending_sizing_mode().is_fullscreen() {
             // Remove the real fullscreen.

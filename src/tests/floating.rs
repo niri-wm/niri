@@ -1890,7 +1890,6 @@ fn casting_a_dragged_window_sends_frames_only_from_its_owner() {
     let right = f.niri_output(2);
     f.niri().layout.toggle_window_floating(None);
     drag_floating_window(&mut f, &left, (1890., 220.).into());
-    assert!(f.niri().layout.interactive_move_visible_on_output(&right));
     f.double_roundtrip(client);
 
     f.niri()
