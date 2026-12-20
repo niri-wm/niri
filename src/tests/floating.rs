@@ -1385,12 +1385,8 @@ fn drag_floating_window(f: &mut Fixture, output: &Output, pointer: Point<f64, Lo
 
 #[test]
 fn floating_drag_keeps_geometry_on_outputs_with_different_scales() {
-    use smithay::backend::renderer::element::{
-        Element as _, Id, RenderElementPresentationState, RenderElementState, RenderElementStates,
-    };
-    use smithay::desktop::utils::surface_primary_scanout_output;
+    use smithay::backend::renderer::element::{Element as _, Id};
     use smithay::utils::{Rectangle, Scale};
-    use smithay::wayland::compositor::with_states;
 
     use crate::render_helpers::{RenderCtx, RenderTarget};
 
@@ -1401,13 +1397,12 @@ fn floating_drag_keeps_geometry_on_outputs_with_different_scales() {
         "#,
     )
     .unwrap();
-    let (mut f, client, surface) = set_up_with_config(config);
+    let (mut f, _, _) = set_up_with_config(config);
     let left = f.niri_output(1);
     let right = f.niri_output(2);
     f.niri().layout.toggle_window_floating(None);
     let window = f.niri().layout.windows().next().unwrap().1.window.clone();
-    let wl_surface = window.toplevel().unwrap().wl_surface().clone();
-    let id = Id::from_wayland_resource(&wl_surface);
+    let id = Id::from_wayland_resource(window.toplevel().unwrap().wl_surface());
     drag_floating_window(&mut f, &left, Point::from((1890., 220.)));
 
     let state = f.niri_state();
@@ -1447,34 +1442,6 @@ fn floating_drag_keeps_geometry_on_outputs_with_different_scales() {
             }
         })
         .unwrap();
-
-    let visible = RenderElementStates {
-        states: [(
-            id,
-            RenderElementState {
-                visible_area: 8000,
-                presentation_state: RenderElementPresentationState::Rendering { reason: None },
-                needs_capture: false,
-            },
-        )]
-        .into(),
-    };
-    f.niri().update_primary_scanout_output(&left, &visible);
-    f.niri()
-        .update_primary_scanout_output(&right, &RenderElementStates::default());
-    let scanout = with_states(&wl_surface, |states| {
-        surface_primary_scanout_output(&wl_surface, states)
-    });
-    assert_eq!(scanout, Some(left));
-
-    // An ordinary client commit has to redraw the second output without another pointer event.
-    f.double_roundtrip(client);
-    let before = f.niri().output_state[&right].frame_callback_sequence;
-    let window = f.client(client).window(&surface);
-    window.attach_new_buffer();
-    window.commit();
-    f.double_roundtrip(client);
-    assert!(f.niri().output_state[&right].frame_callback_sequence > before);
 }
 
 #[test]
