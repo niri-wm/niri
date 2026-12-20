@@ -54,10 +54,14 @@ window-rule {
     opacity 0.5
     block-out-from "screencast"
     // block-out-from "screen-capture"
+    // block-out-from "screen-capture" kind="hide"
     variable-refresh-rate true
     default-column-display "tabbed"
     default-floating-position x=100 y=200 relative-to="bottom-left"
     scroll-factor 0.75
+    pinch-sensitivity 1.25
+    on-xdg-activate "focus"
+    grab-mouse-when-focused false
 
     focus-ring {
         // off
@@ -99,6 +103,7 @@ window-rule {
     clip-to-geometry true
     tiled-state true
     baba-is-float true
+    offscreen-fps 5
 
     background-effect {
         xray true
@@ -387,6 +392,8 @@ If such an output does not exist, the window will open on the currently focused 
 
 If the window opens on an output that is not currently focused, the window will not be automatically focused.
 
+Note that `open-on-workspace` takes precedence over `open-on-output`.
+
 ```kdl
 // Open Firefox and Telegram (but not its Media Viewer)
 // on a specific monitor.
@@ -403,6 +410,16 @@ window-rule {
 
 <sup>Since: 0.1.9</sup> `open-on-output` can now use monitor manufacturer, model, and serial.
 Before, it could only use the connector name.
+
+<sup>Since: next release</sup> You can now write multiple `open-on-output` lines.
+If the first output is not connected, the window will open on the second output, and so on.
+
+```kdl
+window-rule {
+    open-on-output "DP-1"
+    open-on-output "DP-2" // fallback
+}
+```
 
 #### `open-on-workspace`
 
@@ -594,6 +611,72 @@ window-rule {
 > This is because window title (and app ID) are not double-buffered in the Wayland protocol, so they are not tied to specific window contents.
 > There's no robust way for Firefox to synchronize visibly showing a different tab and changing the window title.
 
+<sup>Since: next release</sup>
+You can set `kind="hide"` to hide the window completely instead of drawing a black rectangle.
+
+> [!WARNING]
+>
+> With `kind="hide"`, it's easy to unintentionally show something on the screencast.
+> You could be looking at a blocked-out window that covers some sensitive data, but the screencast will be showing the sensitive data underneath, since the covering window is hidden from the screencast.
+>
+> ![Blocked-out password manager covering a terminal where unbeknownst to the user, some sensitive information got shown.](./img/block-out-from-hide.jpg)
+>
+> The default block-out kind doesn't have this problem because the screencast would show a black rectangle.
+
+```kdl
+// Hide a password manager entirely instead of showing a black rectangle.
+window-rule {
+    match app-id=r#"^org\.keepassxc\.KeePassXC$"#
+
+    block-out-from "screen-capture" kind="hide"
+}
+```
+
+#### `on-xdg-activate`
+
+<sup>Since: next release</sup>
+
+Set what niri does when a window requests activation through [xdg-activation](https://wayland.app/protocols/xdg-activation-v1).
+
+Values:
+
+- `"ignore"`: do nothing: neither focus the window nor mark it urgent.
+- `"set-urgent"`: always mark the window urgent instead of focusing it.
+- `"focus"`: always focus the window, even for activation requests without a serial.
+
+The default behavior, when this rule is unset, picks between focusing and marking the window urgent based on the serial that the application provides when creating the activation token.
+Requests with a valid serial focus the target window, and requests without a serial mark it urgent.
+
+Requests with a set, but invalid, serial, are always ignored, which you can change with the [`honor-xdg-activation-with-invalid-serial`](https://niri-wm.github.io/niri/Configuration%3A-Debug-Options.html#honor-xdg-activation-with-invalid-serial) debug flag.
+
+This is useful for apps that steal focus on incoming messages or when opening popup windows like Picture-in-Picture.
+
+```kdl
+// Don't let Firefox PiP steal focus.
+window-rule {
+    match title="^Picture-in-Picture$"
+
+    open-floating true
+    on-xdg-activate "set-urgent"
+}
+```
+
+#### `grab-mouse-when-focused`
+
+<sup>Since: next release</sup>
+
+Forces your mouse to stay within the window while the window is in focus.
+Primarily intended for games that do not properly grab the mouse.
+
+```kdl
+// Grab focus when the game is focused.
+window-rule {
+    match app-id=r#"^com\.faultygrab\.game$"#
+
+    grab-mouse-when-focused true
+}
+```
+
 #### `opacity`
 
 Set the opacity of the window.
@@ -634,6 +717,18 @@ window-rule {
     match app-id="^mpv$"
 
     variable-refresh-rate true
+}
+```
+
+<sup>Since: next release</sup> You can set `variable-refresh-rate` to `"fullscreen-only"` to activate on-demand VRR only when this window is fullscreen on this output.
+The window must cover the entire screen (when niri hides the top layer-shell layer).
+
+This mode will work even when there are overlays over the fullscreen window.
+
+```kdl
+// Enable on-demand VRR when any window is fullscreen.
+window-rule {
+    variable-refresh-rate "fullscreen-only"
 }
 ```
 
@@ -725,6 +820,23 @@ window-rule {
     match app-id="firefox$"
 
     scroll-factor 0.75
+}
+```
+
+#### `pinch-sensitivity`
+
+<sup>Since: next release</sup>
+
+Set the sensitivity of pinch gestures sent to a window.
+
+This will be multiplied with the pinch sensitivity set for your touchpad in the [input section](./Configuration:-Input.md#pointing-devices).
+
+```kdl
+// Make pinch gestures in Firefox more sensitive.
+window-rule {
+    match app-id="firefox$"
+
+    pinch-sensitivity 1.25
 }
 ```
 
@@ -928,6 +1040,28 @@ https://github.com/user-attachments/assets/3f4cb1a4-40b2-4766-98b7-eec014c19509
 
 </video>
 
+#### `offscreen-fps`
+
+<sup>Since: next release</sup>
+
+Keep a window redrawing even when it's invisible.
+
+Normally, niri (and other Wayland compositors) stop invisible windows from redrawing (when they're outside the view, or on a different workspace, or obscured by other windows).
+This helps conserve resources, and is actually required by some apps like Firefox to correctly detect when its window is occluded.
+
+However, it causes problems with some games that use VSync and aren't prepared to hang for a long time.
+In this case, you can set `offscreen-fps` to some low FPS value (up to 30; higher means more power drain).
+Then, niri will keep telling this window to draw new frames at roughly this FPS at all times.
+
+```kdl
+// Keep some game running at ~5 FPS even when the window is invisible.
+window-rule {
+    match app-id="^steam_app_12345$" // Some Steam game
+
+    offscreen-fps 5
+}
+```
+
 #### `background-effect`
 
 <sup>Since: 26.04</sup>
@@ -1045,5 +1179,24 @@ window-rule {
     match app-id=r#"^com\.obsproject\.Studio$"#
 
     min-width 876
+}
+```
+
+<sup>Since: next release</sup> Size override rules also apply to windows that are fullscreen and maximized-to-edges.
+This can be useful to letterbox games on ultrawide monitors.
+
+```kdl
+// Make osu! fullscreen as 16:9 on an ultrawide 3840×1600 monitor.
+window-rule {
+    match app-id=r#"^sh\.ppy\.osu$"#
+    max-width 2844
+}
+
+// Also, map my 16:9 tablet to the focused window,
+// which will honor osu!'s window size.
+input {
+    tablet {
+        map-to-focused-window
+    }
 }
 ```

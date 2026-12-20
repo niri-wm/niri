@@ -38,7 +38,7 @@ def on_page_markdown(
 def _badge_for_version(preposition: str, version: str):
     if version == "next release":
         # we might fail to make real links to release notes on other cases too, but for now this is the one i've found
-        return f"<span class=\"badge\">{preposition}: {version}</span>"
+        return f"<span class=\"badge-next-release\">{preposition}: {version}</span>"
     else:
         path = f"https://github.com/niri-wm/niri/releases/tag/v{version}"
         return f"<span class=\"badge\">[{preposition}: {version}]({path})</span>"

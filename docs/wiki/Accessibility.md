@@ -26,9 +26,18 @@ https://github.com/user-attachments/assets/afceba6f-79f1-47ec-b859-a0fcb7f8eae3
 Make sure [Xwayland](./Xwayland.md) works, then run `orca`.
 The default config binds <kbd>Super</kbd><kbd>Alt</kbd><kbd>S</kbd> to toggle Orca, which is the standard key binding.
 
-Note that there are some limitations:
+<sup>Since: next release</sup> The `focus-panel-next` and `focus-panel-previous` actions will switch focus between layer-shell panels.
+The chain includes panels that accept on-demand keyboard focus, and cycles back to windows at the end.
+These actions are bound to <kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Tab</kbd> and <kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Shift</kbd><kbd>Tab</kbd> by default, though if your niri config is older, you may need to add the binds manually:
+```kdl
+binds {
+    Ctrl+Alt+Tab { focus-panel-next; }
+    Ctrl+Alt+Shift+Tab { focus-panel-previous; }
+}
+```
 
-- We don't have a bind to move focus to layer-shell panels. This is not hard to add, but it would be good to have some consensus or prior art with LXQt/Xfce on how exactly this should work.
+Note that there are some limitations to niri's accessibility support:
+
 - You need to have a screen connected and enabled. Without a screen, niri won't give focus any window. This makes sense for sighted users, and I'm not entirely sure what makes the most sense for accessibility purposes (maybe, it'd be better solved with virtual monitors).
 - You need working EGL (hardware acceleration).
 - We don't have screen curtain functionality yet.
