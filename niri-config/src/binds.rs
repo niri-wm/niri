@@ -322,6 +322,8 @@ pub enum Action {
         #[knuffel(property(name = "scope"), default)] MruScope,
         #[knuffel(property(name = "filter"), default)] MruFilter,
     ),
+    FocusPanelNext,
+    FocusPanelPrevious,
     FocusColumnLeft,
     #[knuffel(skip)]
     FocusColumnLeftUnderMouse,
@@ -687,6 +689,8 @@ impl From<niri_ipc::Action> for Action {
                     Some(niri_ipc::RecentWindowsFilter::AppId) => MruFilter::AppId,
                 },
             ),
+            niri_ipc::Action::FocusPanelNext {} => Self::FocusPanelNext,
+            niri_ipc::Action::FocusPanelPrevious {} => Self::FocusPanelPrevious,
             niri_ipc::Action::FocusColumnLeft {} => Self::FocusColumnLeft,
             niri_ipc::Action::FocusColumnRight {} => Self::FocusColumnRight,
             niri_ipc::Action::FocusColumnFirst {} => Self::FocusColumnFirst,

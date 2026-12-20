@@ -686,6 +686,11 @@ binds {
     // which ensures niri always processes them, even when an inhibitor is active.
     Mod+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
 
+    // Shortcuts to move focus between layer-shell panels
+    // that can be focused on-demand.
+    Ctrl+Alt+Tab { focus-panel-next; }
+    Ctrl+Alt+Shift+Tab { focus-panel-previous; }
+
     // The quit action will show a confirmation dialog to avoid accidental exits.
     Mod+Shift+E { quit; }
     Ctrl+Alt+Delete { quit; }

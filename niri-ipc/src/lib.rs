@@ -439,6 +439,10 @@ pub enum Action {
         #[serde(default)]
         filter: Option<RecentWindowsFilter>,
     },
+    /// Focus the next layer-shell panel with on-demand focus.
+    FocusPanelNext {},
+    /// Focus the previous layer-shell panel with on-demand focus.
+    FocusPanelPrevious {},
     /// Focus the column to the left.
     FocusColumnLeft {},
     /// Focus the column to the right.

@@ -7677,6 +7677,65 @@ impl Niri {
         }
     }
 
+    pub fn focus_panel(&mut self, forward: bool) {
+        let Some(output) = self.layout.active_output().cloned() else {
+            return;
+        };
+        let layers = layer_map_for_output(&output);
+
+        // The order matches how update_keyboard_focus() generally works.
+        let is_overview_open = self.layout.is_overview_open();
+        #[allow(clippy::mutable_key_type)] // Why are you warning me here???
+        let mapped = &self.mapped_layer_surfaces;
+        let layers = |layer| layers.layers_on(layer).rev();
+        let sequence = || {
+            let above = layers(Layer::Overlay).chain(layers(Layer::Top));
+            let below = layers(Layer::Bottom).chain(layers(Layer::Background));
+            let seq = above.chain((!is_overview_open).then_some(below).into_iter().flatten());
+            seq.filter(|surface| {
+                let mapped = mapped.get(surface);
+                mapped.is_some_and(|m| !m.place_within_backdrop())
+                    && surface.cached_state().keyboard_interactivity
+                        == wlr_layer::KeyboardInteractivity::OnDemand
+            })
+        };
+
+        // Some value massaging to iterate either forward or back without boxing.
+        let mut f = sequence();
+        let mut b;
+        let seq: &mut dyn Iterator<Item = _> = if forward {
+            &mut f
+        } else {
+            b = f.rev();
+            &mut b
+        };
+
+        // If we have an on-demand focus, find it in the sequence and focus the next one.
+        let mut found = self.layer_shell_on_demand_focus.is_none();
+        for surface in seq {
+            if found {
+                self.layer_shell_on_demand_focus = Some(surface.clone());
+                return;
+            }
+
+            if self.layer_shell_on_demand_focus.as_ref() == Some(surface) {
+                found = true;
+            }
+        }
+
+        if found {
+            // The focused surface was last; go back to layout.
+            self.layer_shell_on_demand_focus = None;
+        } else {
+            // Went through all layers and didn't find ours; focus the first one if any.
+            let mut seq = sequence();
+            let next = if forward { seq.next() } else { seq.next_back() };
+            self.layer_shell_on_demand_focus = next.cloned();
+        }
+
+        self.queue_redraw(&output);
+    }
+
     /// Tries to find and return the root shell surface for a given surface.
     ///
     /// I.e. for popups, this function will try to find the parent toplevel or layer surface. For

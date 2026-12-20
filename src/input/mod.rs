@@ -1323,6 +1323,12 @@ impl State {
                     self.focus_window(&window);
                 }
             }
+            Action::FocusPanelNext => {
+                self.niri.focus_panel(true);
+            }
+            Action::FocusPanelPrevious => {
+                self.niri.focus_panel(false);
+            }
             Action::SwitchLayout(action) => {
                 let keyboard = &self.niri.seat.get_keyboard().unwrap();
                 keyboard.with_xkb_state(self, |mut state| match action {
