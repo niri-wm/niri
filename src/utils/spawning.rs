@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -11,9 +11,10 @@ use std::{env, io, thread};
 use anyhow::{bail, Context};
 use atomic::Atomic;
 use futures_util::AsyncWriteExt;
-use libc::{getrlimit, rlim_t, rlimit, setrlimit, RLIMIT_NOFILE};
 use niri_config::Environment;
 use smithay::reexports::rustix;
+use smithay::reexports::rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+use smithay::reexports::rustix::stdio::dup2_stderr;
 use smithay::wayland::xdg_activation::XdgActivationToken;
 
 use crate::utils::expand_home;
@@ -23,8 +24,8 @@ pub static REMOVE_ENV_RUST_LIB_BACKTRACE: AtomicBool = AtomicBool::new(false);
 pub static CHILD_ENV: RwLock<Environment> = RwLock::new(Environment(Vec::new()));
 pub static CHILD_DISPLAY: RwLock<Option<String>> = RwLock::new(None);
 
-static ORIGINAL_NOFILE_RLIMIT_CUR: Atomic<rlim_t> = Atomic::new(0);
-static ORIGINAL_NOFILE_RLIMIT_MAX: Atomic<rlim_t> = Atomic::new(0);
+static ORIGINAL_NOFILE_RLIMIT_CUR: Atomic<u64> = Atomic::new(0);
+static ORIGINAL_NOFILE_RLIMIT_MAX: Atomic<u64> = Atomic::new(0);
 
 type Message = (Vec<String>, Option<XdgActivationToken>);
 pub struct Spawner(async_channel::Sender<Message>);
@@ -85,28 +86,21 @@ impl Spawner {
 
 /// Increases the nofile rlimit to the maximum and stores the original value.
 pub fn store_and_increase_nofile_rlimit() {
-    let mut rlim = rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    if unsafe { getrlimit(RLIMIT_NOFILE, &mut rlim) } != 0 {
-        let err = io::Error::last_os_error();
-        warn!("error getting nofile rlimit: {err:?}");
-        return;
-    }
+    let mut rlim = getrlimit(Resource::Nofile);
 
-    ORIGINAL_NOFILE_RLIMIT_CUR.store(rlim.rlim_cur, Ordering::SeqCst);
-    ORIGINAL_NOFILE_RLIMIT_MAX.store(rlim.rlim_max, Ordering::SeqCst);
+    // `rustix` stores `RLIM64_INFINITY` as `None`, which is equal to `u64::MAX`.
+    ORIGINAL_NOFILE_RLIMIT_CUR.store(rlim.current.unwrap_or(u64::MAX), Ordering::SeqCst);
+    ORIGINAL_NOFILE_RLIMIT_MAX.store(rlim.maximum.unwrap_or(u64::MAX), Ordering::SeqCst);
 
     trace!(
-        "changing nofile rlimit from {} to {}",
-        rlim.rlim_cur,
-        rlim.rlim_max
+        "changing nofile rlimit from {:?} to {:?}",
+        rlim.current,
+        rlim.maximum
     );
-    rlim.rlim_cur = rlim.rlim_max;
+    rlim.current = rlim.maximum;
 
-    if unsafe { setrlimit(RLIMIT_NOFILE, &rlim) } != 0 {
-        let err = io::Error::last_os_error();
+    if let Err(e) = setrlimit(Resource::Nofile, rlim) {
+        let err = io::Error::from(e);
         warn!("error setting nofile rlimit: {err:?}");
     }
 }
@@ -120,8 +114,13 @@ pub fn restore_nofile_rlimit() {
         return;
     }
 
-    let rlim = rlimit { rlim_cur, rlim_max };
-    unsafe { setrlimit(RLIMIT_NOFILE, &rlim) };
+    _ = setrlimit(
+        Resource::Nofile,
+        Rlimit {
+            current: Some(rlim_cur),
+            maximum: Some(rlim_max),
+        },
+    );
 }
 
 fn just_spawn(mut command: async_process::Command) -> Option<async_process::Child> {
@@ -210,7 +209,7 @@ fn prepare_command(
 }
 
 pub fn run_spawnserver() -> anyhow::Result<()> {
-    let mut limits = env::args().skip(1).map(|arg| arg.parse::<rlim_t>());
+    let mut limits = env::args().skip(1).map(|arg| arg.parse::<u64>());
     let (Some(Ok(cur)), Some(Ok(max))) = (limits.next(), limits.next()) else {
         bail!("usage: niri-spawnserver <nofile_rlim_cur> <nofile_rlim_max>");
     };
@@ -296,7 +295,7 @@ pub fn run_spawnserver() -> anyhow::Result<()> {
 
         let exec_err = Err(command.exec());
 
-        unsafe { libc::dup2(stderr.as_raw_fd(), io::stderr().as_raw_fd()) };
+        _ = dup2_stderr(stderr);
         exec_err.context(format!("could not spawn {arg0:?}"))
     })
 }
