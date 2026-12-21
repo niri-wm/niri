@@ -116,6 +116,79 @@ With `prefer-no-csd` set, applications that negotiate server-side decorations th
 prefer-no-csd
 ```
 
+### `screenshot`
+
+<sup>Since: next release</sup>
+
+Use `path` to choose where niri saves screenshots. It sets the same option as [`screenshot-path`](#screenshot-path). If you use both, the last one wins.
+
+The other settings apply to `screenshot-window`. You can override them for [specific windows](./Configuration:-Window-Rules.md#screenshot) or for a single capture in a [key binding](./Configuration:-Key-Bindings.md#screenshot-screenshot-screen-screenshot-window) or on the command line.
+
+```kdl
+screenshot {
+    path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
+    window-background "transparent"
+    include-shadows false
+    clip-to-geometry false
+    padding 0
+    padding-background "transparent"
+}
+```
+
+By default, niri crops the window to the geometry the app reports. It keeps popups and preserves transparent pixels. Use `include-shadows true` to keep shadows drawn by the app and by niri.
+
+Set `clip-to-geometry true` to round the corners using the window's `geometry-corner-radius` rule. This also crops the app's shadows. Maximized and fullscreen windows stay square.
+
+`window-background` fills the area behind the window. `padding-background` fills the area around it. Both accept `"transparent"`, `"desktop"` or a color like `"#1a1b26"`.
+
+With `"desktop"`, niri samples the wallpaper at the window's position before overview zoom. This includes any wallpaper visible through a translucent workspace. If the window is on a hidden workspace or you're dragging it in overview, niri can't locate the matching wallpaper and the capture fails.
+
+Set `padding` in logical pixels. For example, `padding 12 24` adds 12 pixels above and below the window and 24 on either side. Use one value for all sides or four for top, right, bottom and left. You can also name individual sides, as in `padding 12 bottom=24`.
+
+With `window-background "desktop"`, niri applies the window's background effects to the wallpaper. The padding stays sharp. To change the blur only in screenshots, use the same [blur settings](#blur) in `screenshot`, a window rule's `screenshot` block, a style or a `screenshot-window` binding.
+
+```kdl
+screenshot {
+    window-background "desktop"
+    blur {
+        on
+        passes 4
+        offset 4
+        noise 0.02
+        saturation 1.6
+    }
+}
+```
+
+`on` forces blur for the capture even if it's disabled on screen. `off` uses the original wallpaper without blur, noise or saturation adjustments. Omit both to follow the window's blur setting. Each option overrides only its own value, so a binding can change just `passes` and keep the other settings.
+
+For a single capture, run `niri msg action screenshot-window --window-background desktop --blur --blur-passes 4 --blur-offset 4 --blur-noise 0.02 --blur-saturation 1.6`. Use `--blur false` for sharp wallpaper.
+
+When saving to disk, `niri msg action screenshot-window` and `niri msg action screenshot-screen` wait until the PNG is ready to read. Both commands report capture and save errors. Key bindings and the interactive screenshot tool save in the background.
+
+### `screenshot-style`
+
+<sup>Since: next release</sup>
+
+Name a set of [window screenshot settings](#screenshot) to reuse it in [key bindings](./Configuration:-Key-Bindings.md#screenshot-screenshot-screen-screenshot-window) and on the command line. Names are case-sensitive. Blank and duplicate names are errors. You can define a style after its bindings or in an included file.
+
+```kdl
+screenshot-style "pretty" {
+    window-background "desktop"
+    clip-to-geometry true
+    include-shadows true
+    padding 24
+    padding-background "desktop"
+    blur { on; passes 4; offset 4; }
+}
+```
+
+Run `niri msg action screenshot-window --style pretty` to use this style. Add `--padding 12` to halve the padding for one screenshot.
+
+niri starts with your screenshot defaults, applies matching window rules, then applies the selected style. Options you set directly on the binding or command line take priority. For example, `--blur-noise 0` keeps the style's blur passes and offset.
+
+Styles only control appearance. Set the save path in `screenshot` or with `--path`. Set `write-to-disk` and `show-pointer` on the action.
+
 ### `screenshot-path`
 
 Set the path where screenshots are saved.

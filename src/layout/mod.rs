@@ -5155,6 +5155,63 @@ impl<W: LayoutElement> Layout<W> {
         self.windows().any(|(_, win)| win.id() == window)
     }
 
+    pub(crate) fn find_tile_for_window(&self, window: &W::Id) -> Option<&Tile<W>> {
+        if let Some(move_) = self.interactive_move.as_ref().and_then(|x| x.moving()) {
+            if move_.tile.window().id() == window {
+                return Some(&move_.tile);
+            }
+        }
+        self.workspaces()
+            .flat_map(|(_, _, ws)| ws.tiles())
+            .find(|tile| tile.window().id() == window)
+    }
+
+    pub(crate) fn window_has_active_decorations(&self, window: &W::Id) -> bool {
+        if let Some(move_) = self.interactive_move.as_ref().and_then(|x| x.moving()) {
+            return move_.tile.window().id() == window;
+        }
+
+        // In the overview each workspace on the active monitor has its own active window.
+        self.is_active
+            && self.active_monitor_ref().is_some_and(|mon| {
+                mon.workspaces
+                    .iter()
+                    .filter_map(|ws| ws.active_window())
+                    .any(|win| win.id() == window)
+            })
+    }
+
+    pub(crate) fn window_pos_in_wallpaper(
+        &self,
+        output: &Output,
+        window: &W::Id,
+    ) -> Option<Point<f64, Logical>> {
+        if let Some(move_) = self.interactive_move.as_ref().and_then(|x| x.moving()) {
+            if move_.tile.window().id() == window && &move_.output == output {
+                // A tile lifted in overview doesn't belong to any workspace's wallpaper.
+                if self.overview_zoom() != 1. {
+                    return None;
+                }
+                return Some(
+                    move_.tile_render_location(1.)
+                        + move_.tile.window_loc()
+                        + move_.tile.bob_offset(),
+                );
+            }
+        }
+
+        // Window captures use workspace coordinates before the overview zoom.
+        let mon = self.monitor_for_output(output)?;
+        for (ws, _) in mon.workspaces_with_render_geo() {
+            for (tile, pos, visible) in ws.tiles_with_render_positions() {
+                if visible && tile.window().id() == window {
+                    return Some(pos + tile.window_loc() + tile.bob_offset());
+                }
+            }
+        }
+        None
+    }
+
     pub fn is_overview_open(&self) -> bool {
         self.overview_open
     }

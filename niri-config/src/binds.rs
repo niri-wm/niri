@@ -234,6 +234,23 @@ pub struct SwitchAction {
     pub spawn: Vec<String>,
 }
 
+#[derive(knuffel::Decode, Debug, Clone, PartialEq)]
+pub struct WindowCapture {
+    #[knuffel(property, default = true)]
+    pub write_to_disk: bool,
+    #[knuffel(property, default = false)]
+    pub show_pointer: bool,
+    #[knuffel(property(name = "send-notification"), default = true)]
+    pub send_notification: bool,
+    // Only IPC can supply a path or window ID.
+    pub path: Option<String>,
+    pub id: Option<u64>,
+    #[knuffel(property)]
+    pub(super) style: Option<String>,
+    #[knuffel(flatten(child))]
+    pub(super) overrides: crate::WindowScreenshotRule,
+}
+
 // Remember to add new actions to the CLI enum too.
 #[derive(knuffel::Decode, Debug, Clone, PartialEq)]
 pub enum Action {
@@ -272,21 +289,7 @@ pub enum Action {
         // Path; not settable from knuffel
         Option<String>,
     ),
-    ScreenshotWindow(
-        #[knuffel(property(name = "write-to-disk"), default = true)] bool,
-        #[knuffel(property(name = "show-pointer"), default = false)] bool,
-        #[knuffel(property(name = "send-notification"), default = true)] bool,
-        // Path; not settable from knuffel
-        Option<String>,
-    ),
-    #[knuffel(skip)]
-    ScreenshotWindowById {
-        id: u64,
-        write_to_disk: bool,
-        show_pointer: bool,
-        send_notification: bool,
-        path: Option<String>,
-    },
+    ScreenshotWindow(Box<WindowCapture>),
     ToggleKeyboardShortcutsInhibit,
     CloseWindow,
     #[knuffel(skip)]
@@ -594,9 +597,11 @@ pub enum Action {
     TestAction,
 }
 
-impl From<niri_ipc::Action> for Action {
-    fn from(value: niri_ipc::Action) -> Self {
-        match value {
+impl TryFrom<niri_ipc::Action> for Action {
+    type Error = miette::Error;
+
+    fn try_from(value: niri_ipc::Action) -> Result<Self, Self::Error> {
+        Ok(match value {
             niri_ipc::Action::Quit { skip_confirmation } => Self::Quit(skip_confirmation),
             niri_ipc::Action::ChangeVt { vt } => Self::ChangeVt(vt),
             niri_ipc::Action::PowerOffMonitors {} => Self::PowerOffMonitors,
@@ -616,25 +621,40 @@ impl From<niri_ipc::Action> for Action {
                 path,
             } => Self::ScreenshotScreen(write_to_disk, show_pointer, send_notification, path),
             niri_ipc::Action::ScreenshotWindow {
-                id: None,
-                write_to_disk,
-                show_pointer,
-                send_notification,
-                path,
-            } => Self::ScreenshotWindow(write_to_disk, show_pointer, send_notification, path),
-            niri_ipc::Action::ScreenshotWindow {
-                id: Some(id),
-                write_to_disk,
-                show_pointer,
-                send_notification,
-                path,
-            } => Self::ScreenshotWindowById {
                 id,
                 write_to_disk,
                 show_pointer,
                 send_notification,
                 path,
-            },
+                style,
+                include_shadows,
+                clip_to_geometry,
+                window_background,
+                padding,
+                padding_background,
+                blur,
+            } => {
+                let overrides = crate::WindowScreenshotRule {
+                    blur: blur.map(TryInto::try_into).transpose()?,
+                    include_shadows,
+                    clip_to_geometry,
+                    window_background: window_background.as_deref().map(str::parse).transpose()?,
+                    padding: padding.as_deref().map(str::parse).transpose()?,
+                    padding_background: padding_background
+                        .as_deref()
+                        .map(str::parse)
+                        .transpose()?,
+                };
+                Self::ScreenshotWindow(Box::new(WindowCapture {
+                    write_to_disk,
+                    show_pointer,
+                    send_notification,
+                    path,
+                    id,
+                    style,
+                    overrides,
+                }))
+            }
             niri_ipc::Action::ToggleKeyboardShortcutsInhibit {} => {
                 Self::ToggleKeyboardShortcutsInhibit
             }
@@ -973,7 +993,7 @@ impl From<niri_ipc::Action> for Action {
             niri_ipc::Action::UnsetWindowUrgent { id } => Self::UnsetWindowUrgent(id),
             niri_ipc::Action::LoadConfigFile { path } => Self::LoadConfigFile(path),
             niri_ipc::Action::ForceSendFrameCallbacks {} => Self::ForceSendFrameCallbacks,
-        }
+        })
     }
 }
 
