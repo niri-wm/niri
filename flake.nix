@@ -16,7 +16,7 @@
           lib,
           cairo,
           dbus,
-          libGL,
+          libglvnd,
           libdisplay-info,
           libinput,
           seatd,
@@ -26,7 +26,7 @@
           pipewire,
           pkg-config,
           rustPlatform,
-          systemd,
+          systemdLibs,
           wayland,
           installShellFiles,
           copyDesktopItems,
@@ -75,23 +75,21 @@
             copyDesktopItems
           ];
 
-          buildInputs =
-            [
-              cairo
-              dbus
-              libGL
-              libdisplay-info
-              libinput
-              seatd
-              libxkbcommon
-              libgbm
-              pango
-              wayland
-            ]
-            ++ lib.optional (withDbus || withScreencastSupport || withSystemd) dbus
-            ++ lib.optional withScreencastSupport pipewire
-            # Also includes libudev
-            ++ lib.optional withSystemd systemd;
+          buildInputs = [
+            cairo
+            libglvnd
+            libdisplay-info
+            libinput
+            seatd
+            libxkbcommon
+            libgbm
+            pango
+            wayland
+          ]
+          ++ lib.optional (withDbus || withScreencastSupport || withSystemd) dbus
+          ++ lib.optional withScreencastSupport pipewire
+          # Also includes libudev
+          ++ lib.optional withSystemd systemdLibs;
 
           buildFeatures =
             lib.optional withDbus "dbus"
@@ -115,23 +113,22 @@
             "--skip=::egl"
           ];
 
-          postInstall =
-            ''
-              installShellCompletion --cmd niri \
-                --bash <($out/bin/niri completions bash) \
-                --fish <($out/bin/niri completions fish) \
-                --nushell <($out/bin/niri completions nushell) \
-                --zsh <($out/bin/niri completions zsh)
+          postInstall = ''
+            installShellCompletion --cmd niri \
+              --bash <($out/bin/niri completions bash) \
+              --fish <($out/bin/niri completions fish) \
+              --nushell <($out/bin/niri completions nushell) \
+              --zsh <($out/bin/niri completions zsh)
 
-              install -Dm644 resources/niri.desktop -t $out/share/wayland-sessions
-              install -Dm644 resources/niri-portals.conf -t $out/share/xdg-desktop-portal
-              install -Dm644 resources/niri.png -t $out/share/icons/hicolor/256x256/apps
-              install -Dm644 resources/niri.svg -t $out/share/icons/hicolor/scalable/apps
-            ''
-            + lib.optionalString withSystemd ''
-              install -Dm755 resources/niri-session $out/bin/niri-session
-              install -Dm644 resources/niri{.service,-shutdown.target} -t $out/lib/systemd/user
-            '';
+            install -Dm644 resources/niri.desktop -t $out/share/wayland-sessions
+            install -Dm644 resources/niri-portals.conf -t $out/share/xdg-desktop-portal
+            install -Dm644 resources/niri.png -t $out/share/icons/hicolor/256x256/apps
+            install -Dm644 resources/niri.svg -t $out/share/icons/hicolor/scalable/apps
+          ''
+          + lib.optionalString withSystemd ''
+            install -Dm755 resources/niri-session $out/bin/niri-session
+            install -Dm644 resources/niri{.service,-shutdown.target} -t $out/lib/systemd/user
+          '';
 
           desktopItems = [ "${finalAttrs.src}/resources/rs.bxt.niri.desktop" ];
 
