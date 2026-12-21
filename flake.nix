@@ -19,6 +19,7 @@
           libglvnd,
           libdisplay-info,
           libinput,
+          eudev,
           seatd,
           libxkbcommon,
           libgbm,
@@ -89,7 +90,9 @@
           ++ lib.optional (withDbus || withScreencastSupport || withSystemd) dbus
           ++ lib.optional withScreencastSupport pipewire
           # Also includes libudev
-          ++ lib.optional withSystemd systemdLibs;
+          ++ lib.optional withSystemd systemdLibs
+          # Alternative libudev implementation
+          ++ lib.optional (!withSystemd) eudev;
 
           buildFeatures =
             lib.optional withDbus "dbus"
