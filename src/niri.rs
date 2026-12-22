@@ -2966,9 +2966,9 @@ impl Niri {
                 .unwrap();
 
             // Also create a restricted Wayland socket for easy binding into sandboxes and such.
-            let mut restricted_name = socket_name.to_str().unwrap().to_owned();
-            restricted_name.push_str("-restricted");
-            match ListeningSocketSource::with_name(&restricted_name) {
+            let mut restricted_name = socket_name.clone();
+            restricted_name.push("-restricted");
+            match ListeningSocketSource::with_name(restricted_name) {
                 Ok(restricted) => {
                     event_loop
                         .insert_source(restricted, move |client, _, state| {

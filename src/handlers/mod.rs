@@ -25,6 +25,7 @@ use smithay::input::tablet::TabletSeatHandler;
 use smithay::input::{keyboard, Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::rustix::fs::{fcntl_setfl, OFlags};
+use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
 use smithay::reexports::wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_pointer::WlPointer;
@@ -78,7 +79,7 @@ use crate::input::click_grab::ClickGrab;
 use crate::input::has_bind_shadowing_xx_hotkey;
 use crate::layout::workspace::WorkspaceId;
 use crate::layout::{ActivateWindow, LayoutElement};
-use crate::niri::{ClientState, DndIcon, NewClient, State};
+use crate::niri::{ClientState, DndIcon, LockState, NewClient, State};
 use crate::protocols::ext_workspace::{self, ExtWorkspaceHandler, ExtWorkspaceManagerState};
 use crate::protocols::foreign_toplevel::{
     self, ForeignToplevelHandler, ForeignToplevelManagerState,
@@ -612,6 +613,35 @@ impl SessionLockHandler for State {
 
         configure_lock_surface(&surface, &output);
         self.niri.new_lock_surface(surface, &output);
+    }
+
+    fn lock_destroyed(&mut self, _lock: &ExtSessionLockV1) {
+        let _span = debug_span!("lock_destroyed").entered();
+
+        // The lock got destroyed before we sent it locked or finished. We need to clear it out,
+        // so as not to show the lock surface from this destroyed lock.
+        match &self.niri.lock_state {
+            LockState::Unlocked => {
+                // This cannot happen because it would imply the SessionLocker got dropped, and that
+                // stops this method from being reachable.
+                error!("unexpected Unlocked state");
+            }
+            LockState::Locked(_) => {
+                // This cannot happen for the same reason as above.
+                error!("unexpected Locked state");
+
+                // Just in case.
+                for output_state in self.niri.output_state.values_mut() {
+                    output_state.lock_surface = None;
+                }
+                self.niri.queue_redraw_all();
+            }
+            LockState::WaitingForSurfaces { .. } | LockState::Locking(_) => {
+                // We're still waiting for this lock, and there's no other lock (replacing a
+                // complete lock goes straight to Locked state). So, we can just cancel.
+                self.niri.unlock();
+            }
+        }
     }
 }
 

@@ -37,13 +37,13 @@ tracy-client = { version = "0.18.5", default-features = false }
 [workspace.dependencies.smithay]
 # version = "0.4.1"
 git = "https://github.com/Smithay/smithay.git"
-rev = "ac5991ed2ac4280bf2af99003f21279dc7a9275f"
+rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
 default-features = false
 
 [workspace.dependencies.smithay-drm-extras]
 # version = "0.1.0"
 git = "https://github.com/Smithay/smithay.git"
-rev = "ac5991ed2ac4280bf2af99003f21279dc7a9275f"
+rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
 # path = "../smithay/smithay-drm-extras"
 
 [package]
@@ -83,7 +83,7 @@ glam = "0.34"
 input = { version = "0.10.0", features = ["libinput_1_21"] }
 keyframe = { version = "1.1.1", default-features = false }
 libc = "0.2.189"
-libdisplay-info = "0.3.0"
+libdisplay-info = "0.4.0"
 log = { version = "0.4", features = ["max_level_trace", "release_max_level_debug"] }
 niri-config = { version = "26.4.0", path = "niri-config" }
 niri-ipc = { version = "26.4.0", path = "niri-ipc", features = ["clap"] }
@@ -124,11 +124,6 @@ features = [
     "use_system_lib",
     "wayland_frontend",
 ]
-
-[patch.crates-io]
-# Support libdisplay-info v0.4.
-# FIXME: remove this once v0.4 support is upstreamed.
-libdisplay-info = { git = "https://github.com/PolyMeilex/libdisplay-info-rs", rev = "a2890463af474e4ec3f0037d54d53caba2b9f38b" }
 
 [dev-dependencies]
 approx = "0.5.1"
