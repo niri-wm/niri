@@ -111,7 +111,7 @@ impl Default for MouseWorkspaceSwitch {
     fn default() -> Self {
         Self {
             speed: 1.,
-            one_at_a_time: false,
+            one_at_a_time: true,
         }
     }
 }

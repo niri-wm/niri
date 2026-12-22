@@ -872,7 +872,7 @@ mod tests {
 
                 mouse-workspace-switch {
                     speed 2.5
-                    one-at-a-time
+                    one-at-a-time false
                 }
             }
 
@@ -1661,7 +1661,7 @@ mod tests {
                 },
                 mouse_workspace_switch: MouseWorkspaceSwitch {
                     speed: 2.5,
-                    one_at_a_time: true,
+                    one_at_a_time: false,
                 },
                 hot_corners: HotCorners {
                     off: false,

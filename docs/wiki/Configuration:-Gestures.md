@@ -23,7 +23,7 @@ gestures {
 
     mouse-workspace-switch {
         speed 1.0
-        // one-at-a-time
+        one-at-a-time true
     }
 
     hot-corners {
@@ -98,13 +98,15 @@ The options are:
 - `speed`: multiplier for the mouse movement, from 0 to 100.
 At `1.0`, workspaces follow the cursor exactly.
 - `one-at-a-time`: limit each drag to one workspace up or down.
+Enabled by default, set to `false` to drag across several workspaces at once.
 The limit doesn't apply in the overview.
 
 ```kdl
 gestures {
-    // Half the mouse movement to reach the same workspace.
+    // Drag across any number of workspaces, twice as fast.
     mouse-workspace-switch {
         speed 2.0
+        one-at-a-time false
     }
 }
 ```
