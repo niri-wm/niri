@@ -49,10 +49,15 @@
   visibility: hidden;
 }
 
-.badge {
+.badge, .badge-next-release {
     font-size: 0.85em;
     box-shadow: 0 0 0 1px inset var(--md-accent-fg-color--transparent);
     padding: 0.2rem 0.3rem;
+}
+.badge-next-release {
+    /* Matches the Warning admonition colors. */
+    background-color: #ff91001a;
+    box-shadow: 0 0 0 1px inset #ff9100;
 }
 
 .md-typeset table:not([class]) td {
