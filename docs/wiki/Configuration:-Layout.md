@@ -156,6 +156,18 @@ layout {
 }
 ```
 
+### `center-column-on-empty-workspace`
+
+<sup>Since: next release</sup>
+
+If set, niri will center a window that opens on a workspace whose columns are all empty horizontally (i.e. an empty workspace), as if `center-column` was invoked, instead of left-aligning it.
+
+```kdl
+layout {
+    center-column-on-empty-workspace
+}
+```
+
 ### `empty-workspace-above-first`
 
 <sup>Since: 25.01</sup>

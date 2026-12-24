@@ -1051,8 +1051,15 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             // view_offset was left over and skip the animation.
             if was_empty {
                 self.view_offset = ViewOffset::Static(0.);
-                self.view_offset =
-                    ViewOffset::Static(self.compute_new_view_offset_for_column(None, idx, None));
+                if self.options.layout.center_column_on_empty_workspace {
+                    self.view_offset = ViewOffset::Static(
+                        self.compute_new_view_offset_for_column_centered(None, idx),
+                    );
+                } else {
+                    self.view_offset = ViewOffset::Static(
+                        self.compute_new_view_offset_for_column(None, idx, None),
+                    );
+                }
             }
 
             let prev_offset = (!was_empty && idx == self.active_column_idx + 1)

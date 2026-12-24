@@ -20,6 +20,7 @@ pub struct Layout {
     pub center_focused_column: CenterFocusedColumn,
     pub always_center_single_column: bool,
     pub center_single_window_vertically: bool,
+    pub center_column_on_empty_workspace: bool,
     pub empty_workspace_above_first: bool,
     pub default_column_display: ColumnDisplay,
     pub gaps: f64,
@@ -44,6 +45,7 @@ impl Default for Layout {
             center_focused_column: CenterFocusedColumn::Never,
             always_center_single_column: false,
             center_single_window_vertically: false,
+            center_column_on_empty_workspace: false,
             empty_workspace_above_first: false,
             default_column_display: ColumnDisplay::Normal,
             gaps: 16.,
@@ -69,6 +71,7 @@ impl MergeWith<LayoutPart> for Layout {
             insert_hint,
             always_center_single_column,
             center_single_window_vertically,
+            center_column_on_empty_workspace,
             empty_workspace_above_first,
             gaps,
         );
@@ -121,6 +124,8 @@ pub struct LayoutPart {
     pub always_center_single_column: Option<Flag>,
     #[knuffel(child)]
     pub center_single_window_vertically: Option<Flag>,
+    #[knuffel(child)]
+    pub center_column_on_empty_workspace: Option<Flag>,
     #[knuffel(child)]
     pub empty_workspace_above_first: Option<Flag>,
     #[knuffel(child, unwrap(argument, str))]
