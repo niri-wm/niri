@@ -5507,7 +5507,7 @@ impl Niri {
         });
     }
 
-    fn queue_estimated_vblank_timer(&mut self, output: Output, target_presentation_time: Duration) {
+    pub fn queue_estimated_vblank_timer(&mut self, output: Output, target_presentation_time: Duration) {
         let output_state = self.output_state.get_mut(&output).unwrap();
         match mem::take(&mut output_state.redraw_state) {
             RedrawState::Idle => unreachable!(),

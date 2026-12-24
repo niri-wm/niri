@@ -403,6 +403,42 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
             let _ = rx.recv().await;
             Response::Handled
         }
+        Request::CreateVirtualOutput { width, height, refresh } => {
+            let (tx, rx) = async_channel::bounded(1);
+            ctx.event_loop.insert_idle(move |state| {
+                let result = match state.backend.tty_checked() {
+                    Some(tty) => tty
+                        .add_virtual_output(&mut state.niri, width, height, refresh)
+                        .map_err(|err| format!("{err:#}")),
+                    None => Err("runtime virtual outputs are only supported on the TTY backend".to_owned()),
+                };
+                let _ = tx.send_blocking(result);
+            });
+            let result = rx
+                .recv()
+                .await
+                .map_err(|_| String::from("error creating virtual output"))?;
+            Response::VirtualOutputCreated(result?)
+        }
+        Request::RemoveVirtualOutput { output } => {
+            let output_label = output.clone();
+            let (tx, rx) = async_channel::bounded(1);
+            ctx.event_loop.insert_idle(move |state| {
+                let removed = match state.backend.tty_checked() {
+                    Some(tty) => tty.remove_virtual_output(&mut state.niri, &output),
+                    None => false,
+                };
+                let _ = tx.send_blocking(removed);
+            });
+            let removed = rx
+                .recv()
+                .await
+                .map_err(|_| String::from("error removing virtual output"))?;
+            if !removed {
+                return Err(format!("virtual output {output_label:?} not found"));
+            }
+            Response::Handled
+        }
         Request::Output { output, action } => {
             action.validate()?;
 

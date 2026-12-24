@@ -98,6 +98,20 @@ pub enum Request {
         /// Configuration to apply.
         action: OutputAction,
     },
+    /// Create a runtime virtual output.
+    CreateVirtualOutput {
+        /// Width in pixels.
+        width: u16,
+        /// Height in pixels.
+        height: u16,
+        /// Refresh rate in Hz.
+        refresh: u32,
+    },
+    /// Remove a runtime virtual output by name.
+    RemoveVirtualOutput {
+        /// Output name.
+        output: String,
+    },
     /// Start continuously receiving events from the compositor.
     ///
     /// The compositor should reply with `Reply::Ok(Response::Handled)`, then continuously send
@@ -165,6 +179,8 @@ pub enum Response {
     OverviewState(Overview),
     /// Information about screencasts.
     Casts(Vec<Cast>),
+    /// Created virtual output name.
+    VirtualOutputCreated(String),
 }
 
 /// Overview information.
