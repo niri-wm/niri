@@ -25,12 +25,75 @@ Valid modifiers are:
 - `Alt`;
 - `Super` or `Win`;
 - `ISO_Level3_Shift` or `Mod5`—this is the AltGr key on certain layouts;
-- `ISO_Level5_Shift`: can be used with an xkb lv5 option like `lv5:caps_switch`;
+- `ISO_Level5_Shift`: can be used with an XKB lv5 option like `lv5:caps_switch`;
 - `Mod`.
 
 `Mod` is a special modifier that is equal to `Super` when running niri on a TTY, and to `Alt` when running niri as a nested winit window.
 This way, you can test niri in a window without causing too many conflicts with the host compositor's key bindings.
 For this reason, most of the default keys use the `Mod` modifier.
+<sup>Since: 25.05</sup> You can customize the `Mod` key [in the `input` section of the config](./Configuration:-Input.md#mod-key-mod-key-nested).
+
+<sup>Since: 0.1.8</sup> Binds will repeat by default (i.e. holding down a bind will make it trigger repeatedly).
+You can disable that for specific binds with `repeat=false`:
+
+```kdl
+binds {
+    Mod+T repeat=false { spawn "alacritty"; }
+}
+```
+
+Binds can also have a cooldown, which will rate-limit the bind and prevent it from repeatedly triggering too quickly.
+
+```kdl
+binds {
+    Mod+T cooldown-ms=500 { spawn "alacritty"; }
+}
+```
+
+This is mostly useful for the [scroll bindings](#scroll-bindings).
+
+### Trigger Key Spelling
+
+To find an XKB name for a particular key, you may use a program like [`wev`](https://git.sr.ht/~sircmpwn/wev).
+
+Open it from a terminal and press the key that you want to detect.
+In the terminal, you will see output like this:
+
+```
+[14:     wl_keyboard] key: serial: 757775; time: 44940343; key: 113; state: 1 (pressed)
+                      sym: Left         (65361), utf8: ''
+[14:     wl_keyboard] key: serial: 757776; time: 44940432; key: 113; state: 0 (released)
+                      sym: Left         (65361), utf8: ''
+[14:     wl_keyboard] key: serial: 757777; time: 44940753; key: 114; state: 1 (pressed)
+                      sym: Right        (65363), utf8: ''
+[14:     wl_keyboard] key: serial: 757778; time: 44940846; key: 114; state: 0 (released)
+                      sym: Right        (65363), utf8: ''
+```
+
+Here, look at `sym: Left` and `sym: Right`: these are the key names.
+I was pressing the left and the right arrow in this example.
+
+Keep in mind that binding a key requires spelling out the modifiers that you hold when typing it.
+So, symbols that you type while holding Shift need the Shift modifier in the corresponding binding.
+For example, on the US QWERTY layout, <kbd>&lt;</kbd> is on <kbd>Shift</kbd> + <kbd>,</kbd>, so to bind it, you spell out something like `Mod+Shift+Less` or `Mod+Shift+Comma` (just `Mod+Less` will not work).
+
+As another example, if you've configured the French [BÉPO](https://en.wikipedia.org/wiki/B%C3%89PO) XKB layout, your <kbd>&lt;</kbd> is on <kbd>AltGr</kbd> + <kbd>«</kbd>.
+<kbd>AltGr</kbd> is `ISO_Level3_Shift`, or equivalently `Mod5`, so to bind it, you spell out something like `Mod+Mod5+Less` or `Mod+Mod5+guillemotleft`.
+
+When resolving ASCII (latin) keys, niri will search for the *first* configured XKB layout that has the ASCII key.
+So for example with US Colemak and RU layouts configured, US Colemak will be used for ASCII binds.
+
+Keys from the current layout have priority though.
+For example, if you have US QWERTY and Russian layouts, and both `Mod+Z` and `Mod+Cyrillic_ya` binds, then on Russian the `Mod+Cyrillic_ya` bind will trigger, while on US, the `Mod+Z` bind will trigger.
+
+Also, binds that spell out the typed character have priority over binds that spell out an unshifted character.
+For example, on US QWERTY, `Mod+Shift+At` will have priority over `Mod+Shift+2` if both are configured.
+
+<sup>Since: next release</sup> You used to need to spell out the *unshifted* version of the trigger key.
+So to bind <kbd>&lt;</kbd> on US QWERTY you could use only `Mod+Shift+Comma` (since <kbd>,</kbd> is the unshifted version of that key).
+This is no longer the case: you can spell out either version of the key.
+
+### Modifier Bindings
 
 Specific left or right modifier keys like `Alt_L` or `Alt_R` can be used as triggers, but not as modifiers:
 
@@ -63,67 +126,6 @@ binds {
     Ctrl+Shift_L { spawn "alacritty"; }
 }
 ```
-
-<sup>Since: 25.05</sup> You can customize the `Mod` key [in the `input` section of the config](./Configuration:-Input.md#mod-key-mod-key-nested).
-
-> [!TIP]
-> To find an XKB name for a particular key, you may use a program like [`wev`](https://git.sr.ht/~sircmpwn/wev).
->
-> Open it from a terminal and press the key that you want to detect.
-> In the terminal, you will see output like this:
->
-> ```
-> [14:     wl_keyboard] key: serial: 757775; time: 44940343; key: 113; state: 1 (pressed)
->                       sym: Left         (65361), utf8: ''
-> [14:     wl_keyboard] key: serial: 757776; time: 44940432; key: 113; state: 0 (released)
->                       sym: Left         (65361), utf8: ''
-> [14:     wl_keyboard] key: serial: 757777; time: 44940753; key: 114; state: 1 (pressed)
->                       sym: Right        (65363), utf8: ''
-> [14:     wl_keyboard] key: serial: 757778; time: 44940846; key: 114; state: 0 (released)
->                       sym: Right        (65363), utf8: ''
-> ```
->
-> Here, look at `sym: Left` and `sym: Right`: these are the key names.
-> I was pressing the left and the right arrow in this example.
->
-> Keep in mind that binding a key requires spelling out the modifiers that you hold when typing it.
-> So, symbols that you type while holding Shift need the Shift modifier in the corresponding binding.
-> For example, on the US QWERTY layout, <kbd>&lt;</kbd> is on <kbd>Shift</kbd> + <kbd>,</kbd>, so to bind it, you spell out something like `Mod+Shift+Less` or `Mod+Shift+Comma` (just `Mod+Less` will not work).
->
-> As another example, if you've configured the French [BÉPO](https://en.wikipedia.org/wiki/B%C3%89PO) XKB layout, your <kbd>&lt;</kbd> is on <kbd>AltGr</kbd> + <kbd>«</kbd>.
-> <kbd>AltGr</kbd> is `ISO_Level3_Shift`, or equivalently `Mod5`, so to bind it, you spell out something like `Mod+Mod5+Less` or `Mod+Mod5+guillemotleft`.
->
-> When resolving ASCII (latin) keys, niri will search for the *first* configured XKB layout that has the ASCII key.
-> So for example with US Colemak and RU layouts configured, US Colemak will be used for ASCII binds.
->
-> Keys from the current layout have priority though.
-> For example, if you have US QWERTY and Russian layouts, and both `Mod+Z` and `Mod+Cyrillic_ya` binds, then on Russian the `Mod+Cyrillic_ya` bind will trigger, while on US, the `Mod+Z` bind will trigger.
->
-> Also, binds that spell out the typed character have priority over binds that spell out an unshifted character.
-> For example, on US QWERTY, `Mod+Shift+At` will have priority over `Mod+Shift+2` if both are configured.
->
-> <sup>Since: next release</sup> You used to need to spell out the *unshifted* version of the trigger key.
-> So to bind <kbd>&lt;</kbd> on US QWERTY you could use only `Mod+Shift+Comma` (since <kbd>,</kbd> is the unshifted version of that key).
-> This is no longer the case: you can spell out either version of the key.
-
-<sup>Since: 0.1.8</sup> Binds will repeat by default (i.e. holding down a bind will make it trigger repeatedly).
-You can disable that for specific binds with `repeat=false`:
-
-```kdl
-binds {
-    Mod+T repeat=false { spawn "alacritty"; }
-}
-```
-
-Binds can also have a cooldown, which will rate-limit the bind and prevent it from repeatedly triggering too quickly.
-
-```kdl
-binds {
-    Mod+T cooldown-ms=500 { spawn "alacritty"; }
-}
-```
-
-This is mostly useful for the scroll bindings.
 
 ### Press and Release Bindings
 
