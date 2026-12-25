@@ -6,6 +6,7 @@ Wants=graphical-session-pre.target
 After=graphical-session-pre.target
 
 Wants=xdg-desktop-autostart.target
+Wants=oo7-daemon.service
 Before=xdg-desktop-autostart.target
 
 [Service]
