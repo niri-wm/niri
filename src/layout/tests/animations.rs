@@ -1098,6 +1098,177 @@ fn width_resize_and_cancel_of_column_to_the_left() {
     ");
 }
 
+fn set_up_one_vertically_centering() -> Layout<TestWindow> {
+    let mut options = make_options();
+    options.layout.vertically_center_single_window = true;
+
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::SetForcedSize {
+            id: 1,
+            size: Some(Size::new(100, 100)),
+        },
+        Op::Communicate(1),
+        Op::CompleteAnimations,
+    ];
+    check_ops_with_options(options, ops)
+}
+
+fn set_up_two_vertically_centering() -> Layout<TestWindow> {
+    let mut layout = set_up_one_vertically_centering();
+
+    let ops = [
+        Op::AddWindow {
+            params: TestWindowParams::new(2),
+        },
+        Op::FocusColumnLeft,
+        Op::ConsumeWindowIntoColumn,
+        Op::SetForcedSize {
+            id: 2,
+            size: Some(Size::new(200, 200)),
+        },
+        Op::Communicate(2),
+        Op::CompleteAnimations,
+    ];
+    check_ops_on_layout(&mut layout, ops);
+    layout
+}
+
+#[test]
+fn resize_stays_centered_while_animating() {
+    let mut layout = set_up_one_vertically_centering();
+
+    assert_snapshot!(format_tiles(&layout), @"100 × 100 at x:  0 y:310");
+
+    let ops = [
+        Op::SetWindowHeight {
+            id: None,
+            change: SizeChange::SetFixed(300),
+        },
+        Op::SetForcedSize {
+            id: 1,
+            size: Some(Size::new(100, 300)),
+        },
+        Op::Communicate(1),
+    ];
+    check_ops_on_layout(&mut layout, ops);
+
+    // The resize must not make the window jump.
+    assert_snapshot!(format_tiles(&layout), @"100 × 100 at x:  0 y:310");
+
+    Op::AdvanceAnimations { msec_delta: 500 }.apply(&mut layout);
+    assert_snapshot!(format_tiles(&layout), @"100 × 200 at x:  0 y:260");
+
+    Op::AdvanceAnimations { msec_delta: 500 }.apply(&mut layout);
+    assert_snapshot!(format_tiles(&layout), @"100 × 300 at x:  0 y:210");
+}
+
+#[test]
+fn remaining_window_animates_to_center() {
+    let mut layout = set_up_two_vertically_centering();
+
+    assert_snapshot!(format_tiles(&layout), @r"
+        100 × 100 at x:  0 y:  0
+        200 × 200 at x:  0 y:100
+    ");
+
+    let ops = [Op::CloseWindow(1)];
+    check_ops_on_layout(&mut layout, ops);
+
+    // Removing the top window should make the other animate to the center.
+    assert_snapshot!(format_tiles(&layout), @"200 × 200 at x:  0 y:100");
+
+    Op::AdvanceAnimations { msec_delta: 500 }.apply(&mut layout);
+    assert_snapshot!(format_tiles(&layout), @"200 × 200 at x:  0 y:180");
+
+    Op::AdvanceAnimations { msec_delta: 500 }.apply(&mut layout);
+    assert_snapshot!(format_tiles(&layout), @"200 × 200 at x:  0 y:260");
+}
+
+#[test]
+fn consumed_into_centered_column_animates_to_top() {
+    let mut layout = set_up_one_vertically_centering();
+
+    assert_snapshot!(format_tiles(&layout), @"100 × 100 at x:  0 y:310");
+
+    let ops = [
+        Op::AddWindow {
+            params: TestWindowParams::new(2),
+        },
+        Op::FocusColumnLeft,
+        Op::ConsumeWindowIntoColumn,
+        Op::SetForcedSize {
+            id: 2,
+            size: Some(Size::new(200, 200)),
+        },
+        Op::Communicate(2),
+    ];
+    check_ops_on_layout(&mut layout, ops);
+
+    assert_snapshot!(format_tiles(&layout), @r"
+        100 × 100 at x:  0 y:310
+        100 × 200 at x:100 y:260
+    ");
+
+    Op::AdvanceAnimations { msec_delta: 500 }.apply(&mut layout);
+    assert_snapshot!(format_tiles(&layout), @r"
+        100 × 100 at x:  0 y:155
+        150 × 200 at x: 50 y:180
+    ");
+
+    Op::AdvanceAnimations { msec_delta: 500 }.apply(&mut layout);
+    assert_snapshot!(format_tiles(&layout), @r"
+        100 × 100 at x:  0 y:  0
+        200 × 200 at x:  0 y:100
+    ");
+}
+
+#[test]
+fn fullscreen_roundtrip_animates_from_and_to_center() {
+    let mut layout = set_up_one_vertically_centering();
+
+    assert_snapshot!(format_tiles(&layout), @"100 × 100 at x:  0 y:310");
+
+    let ops = [
+        Op::FullscreenWindow(1),
+        Op::SetForcedSize {
+            id: 1,
+            size: Some(Size::new(1280, 720)),
+        },
+        Op::Communicate(1),
+    ];
+    check_ops_on_layout(&mut layout, ops);
+
+    assert_snapshot!(format_tiles(&layout), @"100 × 100 at x:  0 y:310");
+
+    Op::AdvanceAnimations { msec_delta: 500 }.apply(&mut layout);
+    assert_snapshot!(format_tiles(&layout), @"690 × 410 at x:  0 y:155");
+
+    Op::AdvanceAnimations { msec_delta: 500 }.apply(&mut layout);
+    assert_snapshot!(format_tiles(&layout), @"1280 × 720 at x:  0 y:  0");
+
+    let ops = [
+        Op::FullscreenWindow(1),
+        Op::SetForcedSize {
+            id: 1,
+            size: Some(Size::new(100, 100)),
+        },
+        Op::Communicate(1),
+    ];
+    check_ops_on_layout(&mut layout, ops);
+
+    assert_snapshot!(format_tiles(&layout), @"1280 × 720 at x:  0 y:  0");
+
+    Op::AdvanceAnimations { msec_delta: 500 }.apply(&mut layout);
+    assert_snapshot!(format_tiles(&layout), @"690 × 410 at x:  0 y:155");
+
+    Op::AdvanceAnimations { msec_delta: 500 }.apply(&mut layout);
+    assert_snapshot!(format_tiles(&layout), @"100 × 100 at x:  0 y:310");
+}
+
 fn format_monitor_tiles(layout: &Layout<TestWindow>) -> String {
     let mut buf = String::new();
     let mon = layout.active_monitor_ref().unwrap();
