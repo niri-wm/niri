@@ -28,6 +28,7 @@ use super::{
     RemovedTile, SizeFrac,
 };
 use crate::animation::Clock;
+use crate::layout::scrolling::WindowHeight;
 use crate::layout::RenderLayer;
 use crate::niri_render_elements;
 use crate::render_helpers::renderer::NiriRenderer;
@@ -638,6 +639,7 @@ impl<W: LayoutElement> Workspace<W> {
         target: WorkspaceAddWindowTarget<W>,
         activate: ActivateWindow,
         width: ColumnWidth,
+        height: WindowHeight,
         is_full_width: bool,
         is_floating: bool,
         anim: Option<niri_config::Animation>,
@@ -659,8 +661,15 @@ impl<W: LayoutElement> Workspace<W> {
                         self.floating_is_active = FloatingActive::Yes;
                     }
                 } else {
-                    self.scrolling
-                        .add_tile(None, tile, activate, width, is_full_width, anim);
+                    self.scrolling.add_tile(
+                        None,
+                        tile,
+                        activate,
+                        width,
+                        height,
+                        is_full_width,
+                        anim,
+                    );
 
                     if activate {
                         self.floating_is_active = FloatingActive::No;
@@ -669,8 +678,15 @@ impl<W: LayoutElement> Workspace<W> {
             }
             WorkspaceAddWindowTarget::NewColumnAt(col_idx) => {
                 let activate = activate.map_smart(|| false);
-                self.scrolling
-                    .add_tile(Some(col_idx), tile, activate, width, is_full_width, anim);
+                self.scrolling.add_tile(
+                    Some(col_idx),
+                    tile,
+                    activate,
+                    width,
+                    height,
+                    is_full_width,
+                    anim,
+                );
 
                 if activate {
                     self.floating_is_active = FloatingActive::No;
@@ -709,8 +725,15 @@ impl<W: LayoutElement> Workspace<W> {
                         self.floating_is_active = FloatingActive::Yes;
                     }
                 } else if floating_has_window {
-                    self.scrolling
-                        .add_tile(None, tile, activate, width, is_full_width, anim);
+                    self.scrolling.add_tile(
+                        None,
+                        tile,
+                        activate,
+                        width,
+                        height,
+                        is_full_width,
+                        anim,
+                    );
 
                     if activate {
                         self.floating_is_active = FloatingActive::No;
@@ -721,6 +744,7 @@ impl<W: LayoutElement> Workspace<W> {
                         tile,
                         activate,
                         width,
+                        height,
                         is_full_width,
                         anim,
                     );
@@ -1444,6 +1468,7 @@ impl<W: LayoutElement> Workspace<W> {
                 removed.tile,
                 target_is_active,
                 removed.width,
+                removed.height,
                 removed.is_full_width,
                 None,
             );
