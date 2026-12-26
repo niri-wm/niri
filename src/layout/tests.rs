@@ -4305,6 +4305,162 @@ fn move_window_fixed_to_output_with_different_size() {
 }
 
 #[test]
+fn move_window_fixed_height_to_workspace() {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::SetWindowHeight {
+            id: None,
+            change: SizeChange::SetFixed(200),
+        },
+    ];
+
+    let mut layout = check_ops(ops);
+    let win = layout.windows().find(|(_, w)| w.id() == &1).unwrap().1;
+    assert_eq!(win.requested_size().unwrap().h, 200);
+
+    check_ops_on_layout(&mut layout, [Op::MoveWindowToWorkspaceDown(true)]);
+
+    let removed = layout.remove_window(&1, Transaction::new()).unwrap();
+    assert_eq!(removed.height, WindowHeight::Fixed(200.));
+    assert_eq!(removed.tile.window().requested_size().unwrap().h, 200);
+}
+
+#[test]
+fn move_window_fixed_height_to_output() {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::SetWindowHeight {
+            id: None,
+            change: SizeChange::SetFixed(200),
+        },
+        Op::AddOutput(2),
+    ];
+
+    let mut layout = check_ops(ops);
+    let win = layout.windows().find(|(_, w)| w.id() == &1).unwrap().1;
+    assert_eq!(win.requested_size().unwrap().h, 200);
+
+    check_ops_on_layout(
+        &mut layout,
+        [Op::MoveWindowToOutput {
+            window_id: None,
+            output_id: 2,
+            target_ws_idx: None,
+        }],
+    );
+
+    let removed = layout.remove_window(&1, Transaction::new()).unwrap();
+    assert_eq!(removed.height, WindowHeight::Fixed(200.));
+    assert_eq!(removed.tile.window().requested_size().unwrap().h, 200);
+}
+
+#[test]
+fn move_window_fixed_height_interactive_to_output() {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::SetWindowHeight {
+            id: None,
+            change: SizeChange::SetFixed(200),
+        },
+        Op::AddOutput(2),
+    ];
+
+    let mut layout = check_ops(ops);
+    let win = layout.windows().find(|(_, w)| w.id() == &1).unwrap().1;
+    assert_eq!(win.requested_size().unwrap().h, 200);
+
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::InteractiveMoveBegin {
+                window: 1,
+                output_idx: 1,
+                px: 0.,
+                py: 0.,
+            },
+            Op::InteractiveMoveUpdate {
+                window: 1,
+                dx: 2000.,
+                dy: 0.,
+                output_idx: 2,
+                px: 0.,
+                py: 0.,
+            },
+            Op::InteractiveMoveEnd { window: 1 },
+        ],
+    );
+
+    let removed = layout.remove_window(&1, Transaction::new()).unwrap();
+    assert_eq!(removed.height, WindowHeight::Fixed(200.));
+    assert_eq!(removed.tile.window().requested_size().unwrap().h, 200);
+}
+
+#[test]
+fn move_window_fixed_height_expel_from_shared_column() {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::AddWindow {
+            params: TestWindowParams::new(2),
+        },
+        Op::ConsumeOrExpelWindowLeft { id: None },
+        Op::SetWindowHeight {
+            id: None,
+            change: SizeChange::SetFixed(200),
+        },
+    ];
+
+    let mut layout = check_ops(ops);
+    let win = layout.windows().find(|(_, w)| w.id() == &2).unwrap().1;
+    assert_eq!(win.requested_size().unwrap().h, 200);
+
+    check_ops_on_layout(&mut layout, [Op::ConsumeOrExpelWindowRight { id: None }]);
+
+    let removed = layout.remove_window(&2, Transaction::new()).unwrap();
+    assert_eq!(removed.height, WindowHeight::auto_1());
+    assert_eq!(removed.tile.window().requested_size().unwrap().h, 688);
+}
+
+#[test]
+fn move_window_fixed_height_from_shared_column_to_workspace() {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::AddWindow {
+            params: TestWindowParams::new(2),
+        },
+        Op::ConsumeOrExpelWindowLeft { id: None },
+        Op::SetWindowHeight {
+            id: None,
+            change: SizeChange::SetFixed(200),
+        },
+    ];
+
+    let mut layout = check_ops(ops);
+    let win = layout.windows().find(|(_, w)| w.id() == &2).unwrap().1;
+    assert_eq!(win.requested_size().unwrap().h, 200);
+
+    check_ops_on_layout(&mut layout, [Op::MoveWindowToWorkspaceDown(true)]);
+
+    let removed = layout.remove_window(&2, Transaction::new()).unwrap();
+    assert_eq!(removed.height, WindowHeight::auto_1());
+    assert_eq!(removed.tile.window().requested_size().unwrap().h, 688);
+}
+
+#[test]
 fn move_workspace_to_output_with_different_size() {
     let ops = [
         Op::AddOutput(0),
