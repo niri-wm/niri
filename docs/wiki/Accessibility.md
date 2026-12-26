@@ -39,7 +39,6 @@ binds {
 Note that there are some limitations to niri's accessibility support:
 
 - You need to have a screen connected and enabled. Without a screen, niri won't give focus any window. This makes sense for sighted users, and I'm not entirely sure what makes the most sense for accessibility purposes (maybe, it'd be better solved with virtual monitors).
-- You need working EGL (hardware acceleration).
 - We don't have screen curtain functionality yet.
 
 If you're shipping niri and would like to make it work better for screen readers out of the box, consider the following changes to the default niri config:
