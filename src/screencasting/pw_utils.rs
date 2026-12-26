@@ -497,7 +497,7 @@ impl PipeWire {
 
                                         // PipeWireStreamAddedV2 is like PipeWireStreamAdded, but
                                         // with the node serial-id, added in ScreenCast V6. Both
-                                        // versions are sent for backward compability.
+                                        // versions are sent for backward compatibility.
                                         //
                                         // Based on Mutter implementation: https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/5467
                                         // xdp-gnome implementation: https://gitlab.gnome.org/GNOME/xdg-desktop-portal-gnome/-/merge_requests/276
