@@ -2771,6 +2771,7 @@ mod tests {
                         action: Press(
                             FocusWorkspaceDown(
                                 false,
+                                Active,
                             ),
                         ),
                         repeat: true,
