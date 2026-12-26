@@ -881,6 +881,18 @@ impl XdgShellHandler for State {
         }
     }
 
+    fn minimize_request(&mut self, toplevel: ToplevelSurface) {
+        // Some clients stop drawing until they get a configure after set_minimized.
+        let surface = toplevel.wl_surface();
+        if let Some((mapped, _)) = self.niri.layout.find_window_and_output_mut(surface) {
+            mapped.set_needs_configure();
+        } else if let Some(unmapped) = self.niri.unmapped_windows.get(surface) {
+            if !unmapped.needs_initial_configure() {
+                toplevel.send_configure();
+            }
+        }
+    }
+
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         if self
             .niri
