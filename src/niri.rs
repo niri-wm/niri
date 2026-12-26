@@ -168,6 +168,7 @@ use crate::protocols::gamma_control::GammaControlManagerState;
 use crate::protocols::mutter_x11_interop::MutterX11InteropManagerState;
 use crate::protocols::output_management::OutputManagementManagerState;
 use crate::protocols::screencopy::{Screencopy, ScreencopyManagerState};
+use crate::protocols::system_bell::SystemBellManagerState;
 use crate::protocols::xx_hotkey::XxHotkeyManagerState;
 use crate::render_helpers::blur::BlurOptions;
 use crate::render_helpers::debug::push_opaque_regions;
@@ -360,6 +361,7 @@ pub struct Niri {
     pub activation_state: XdgActivationState,
     pub mutter_x11_interop_state: MutterX11InteropManagerState,
     pub xx_hotkey_state: XxHotkeyManagerState,
+    pub system_bell_state: SystemBellManagerState,
 
     // This will not work as is outside of tests, so it is gated with #[cfg(test)] for now. In
     // particular, shaders will need to learn about the single pixel buffer. Also, it must be
@@ -2843,6 +2845,8 @@ impl Niri {
 
         let mutter_x11_interop_state =
             MutterX11InteropManagerState::new::<State, _>(&display_handle, move |_| true);
+        let system_bell_state =
+            SystemBellManagerState::new::<State, _>(&display_handle, move |_| true);
 
         // We don't have any user consent dialog for xx-hotkey-v1 for now, so don't let sandboxed
         // clients access it. Otherwise they can overwrite a lot of commonly used keys like Ctrl+X.
@@ -3113,6 +3117,7 @@ impl Niri {
             activation_state,
             mutter_x11_interop_state,
             xx_hotkey_state,
+            system_bell_state,
             #[cfg(test)]
             single_pixel_buffer_state,
 
