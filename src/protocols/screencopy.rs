@@ -240,6 +240,10 @@ impl ScreencopyManagerState {
         queue.push(screencopy);
     }
 
+    pub fn has_queue(&self, manager: &ZwlrScreencopyManagerV1) -> bool {
+        self.queues.contains_key(manager)
+    }
+
     pub fn damage_tracker(
         &mut self,
         manager: &ZwlrScreencopyManagerV1,
