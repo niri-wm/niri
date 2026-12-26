@@ -3214,10 +3214,27 @@ impl Niri {
             restricted,
             credentials_unknown,
             xx_hotkey_serial: Default::default(),
+            is_xwayland: AtomicBool::new(false),
         });
 
-        if let Err(err) = self.display_handle.insert_client(client, data) {
-            warn!("error inserting client: {err}");
+        match self.display_handle.insert_client(client, data) {
+            Ok(c) => {
+                if !credentials_unknown {
+                    let credentials = c.get_credentials(&self.display_handle).unwrap();
+                    if self
+                        .satellite
+                        .as_ref()
+                        .and_then(|s| s.pid())
+                        .is_some_and(|pid| u32::try_from(credentials.pid).is_ok_and(|p| p == pid))
+                    {
+                        c.get_data::<ClientState>()
+                            .unwrap()
+                            .is_xwayland
+                            .store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+            Err(err) => warn!("error inserting client: {err}"),
         }
     }
 
@@ -8118,6 +8135,7 @@ pub struct ClientState {
     pub credentials_unknown: bool,
     /// Serial and deadline for xdg-activation tokens minting from xx-hotkey.
     pub xx_hotkey_serial: Mutex<Option<(Serial, Instant)>>,
+    pub is_xwayland: AtomicBool,
 }
 
 impl ClientData for ClientState {
