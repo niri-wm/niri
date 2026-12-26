@@ -21,6 +21,11 @@ gestures {
         max-speed 1500
     }
 
+    mouse-workspace-switch {
+        speed 1.0
+        one-at-a-time true
+    }
+
     hot-corners {
         // off
         top-left
@@ -77,6 +82,31 @@ gestures {
     dnd-edge-workspace-switch {
         trigger-height 100
         max-speed 3000
+    }
+}
+```
+
+### `mouse-workspace-switch`
+
+<sup>Since: next release</sup>
+
+Settings for switching workspaces by dragging the mouse vertically with <kbd>Mod</kbd> and the middle mouse button held.
+They don't affect touchpad and touchscreen gestures.
+
+The options are:
+
+- `speed`: multiplier for the mouse movement, from 0 to 100.
+At `1.0`, workspaces follow the cursor exactly.
+- `one-at-a-time`: limit each drag to one workspace up or down.
+Enabled by default, set to `false` to drag across several workspaces at once.
+The limit doesn't apply in the overview.
+
+```kdl
+gestures {
+    // Drag across any number of workspaces, twice as fast.
+    mouse-workspace-switch {
+        speed 2.0
+        one-at-a-time false
     }
 }
 ```

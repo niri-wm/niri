@@ -1362,6 +1362,11 @@ mod tests {
                     trigger-width 10
                     max-speed 50
                 }
+
+                mouse-workspace-switch {
+                    speed 2.5
+                    one-at-a-time false
+                }
             }
 
             environment {
@@ -2180,6 +2185,10 @@ mod tests {
                     trigger_height: 50.0,
                     delay_ms: 100,
                     max_speed: 1500.0,
+                },
+                mouse_workspace_switch: MouseWorkspaceSwitch {
+                    speed: 2.5,
+                    one_at_a_time: false,
                 },
                 hot_corners: HotCorners {
                     off: false,

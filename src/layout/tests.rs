@@ -4929,3 +4929,70 @@ proptest! {
         check_ops_with_options(options, ops);
     }
 }
+
+fn drag_three_workspaces_down(is_touchpad: bool, one_at_a_time: bool) -> usize {
+    let mut options = Options::default();
+    options.gestures.mouse_workspace_switch.one_at_a_time = one_at_a_time;
+
+    let mut ops = vec![Op::AddOutput(1)];
+    for id in 1..=4 {
+        ops.push(Op::AddWindow {
+            params: TestWindowParams::new(id),
+        });
+        ops.push(Op::FocusWorkspaceDown);
+    }
+    ops.push(Op::FocusWorkspace(0));
+    ops.push(Op::CompleteAnimations);
+    let mut layout = check_ops_with_options(options, ops);
+
+    let MonitorSet::Normal { monitors, .. } = &layout.monitor_set else {
+        unreachable!()
+    };
+    let distance = if is_touchpad {
+        300.
+    } else {
+        let mut geo = monitors[0].workspaces_render_geo();
+        let first = geo.next().unwrap();
+        let second = geo.next().unwrap();
+        second.loc.y - first.loc.y
+    };
+
+    check_ops_on_layout(
+        &mut layout,
+        [
+            Op::WorkspaceSwitchGestureBegin {
+                output_idx: 1,
+                is_touchpad,
+            },
+            Op::WorkspaceSwitchGestureUpdate {
+                delta: distance * 3.,
+                timestamp: Duration::ZERO,
+                is_touchpad,
+            },
+            Op::WorkspaceSwitchGestureEnd {
+                is_touchpad: Some(is_touchpad),
+            },
+            Op::CompleteAnimations,
+        ],
+    );
+
+    let MonitorSet::Normal { monitors, .. } = &layout.monitor_set else {
+        unreachable!()
+    };
+    monitors[0].active_workspace_idx
+}
+
+#[test]
+fn mouse_workspace_switch_gesture_crosses_several_workspaces() {
+    assert_eq!(drag_three_workspaces_down(false, false), 3);
+}
+
+#[test]
+fn mouse_workspace_switch_gesture_one_at_a_time() {
+    assert_eq!(drag_three_workspaces_down(false, true), 1);
+}
+
+#[test]
+fn touchpad_workspace_switch_gesture_stays_one_at_a_time() {
+    assert_eq!(drag_three_workspaces_down(true, false), 1);
+}
