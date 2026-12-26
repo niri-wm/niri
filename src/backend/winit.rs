@@ -418,7 +418,7 @@ impl Winit {
             return;
         }
 
-        // Simulate monitors powering off by cleaing the display to black.
+        // Simulate monitors powering off by clearing the display to black.
         let res = {
             let (renderer, mut framebuffer) = self.backend.bind().unwrap();
             self.damage_tracker
