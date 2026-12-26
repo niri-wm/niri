@@ -1070,6 +1070,7 @@ Override the background effect options for this window.
 
 - `xray`: set to `true` to enable the xray effect, or `false` to disable it.
 - `blur`: set to `true` to enable blur behind this window, or `false` to force-disable it.
+- `ignore-alpha`: <sup>Since: next release</sup> skip the background effect on transparent parts of the surface. Accepts `true` (equivalent to `0.0`, skipping only fully-transparent pixels), `false` to disable, or a number between `0.0` and `1.0` as the alpha threshold (pixels with alpha `<=` threshold are skipped). Note that this checks only the main surface's buffer alpha (not subsurfaces).
 - `noise`: amount of pixel noise added to the background (helps with color banding from blur).
 - `saturation`: color saturation of the background (`0` is desaturated, `1` is normal, `2` is 200% saturation).
 
