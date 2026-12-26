@@ -3,6 +3,7 @@ use std::collections::hash_map::Entry;
 use niri_ipc::PositionChange;
 use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::input::pointer::{CursorImageStatus, CursorImageSurfaceData};
+use smithay::output::Output;
 use smithay::reexports::calloop::Interest;
 use smithay::reexports::wayland_server::protocol::wl_buffer;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -294,6 +295,7 @@ impl CompositorHandler for State {
                         .stop_casts_for_target(CastTarget::Window { id: id.get() });
 
                     self.niri.window_mru_ui.remove_window(id);
+                    self.queue_window_redraw(surface, output);
                     self.niri.layout.remove_window(&window, transaction.clone());
                     self.add_default_dmabuf_pre_commit_hook(surface);
 
@@ -311,11 +313,6 @@ impl CompositorHandler for State {
                     // afresh.
                     let unmapped = Unmapped::new(window);
                     self.niri.unmapped_windows.insert(surface.clone(), unmapped);
-
-                    if let Some(output) = output {
-                        self.niri.queue_redraw(&output);
-                        self.niri.queue_redraw_mru_output();
-                    }
                     return;
                 }
 
@@ -360,10 +357,7 @@ impl CompositorHandler for State {
                 // Popup placement depends on window size which might have changed.
                 self.update_reactive_popups(&window);
 
-                if let Some(output) = output {
-                    self.niri.queue_redraw(&output);
-                    self.niri.queue_redraw_mru_output();
-                }
+                self.queue_window_redraw(&root_surface, output);
                 return;
             }
 
@@ -391,18 +385,13 @@ impl CompositorHandler for State {
                 self.niri.layout.clear_unmap_snapshot(&window);
             }
 
-            if let Some(output) = output {
-                self.niri.queue_redraw(&output);
-                self.niri.queue_redraw_mru_output();
-            }
+            self.queue_window_redraw(&root_surface, output);
             return;
         }
 
         // This might be a popup unsync subsurface.
         if let Some(popup) = self.niri.popups.find_popup(&root_surface) {
-            if let Some(output) = self.output_for_popup(&popup) {
-                self.niri.queue_redraw(&output.clone());
-            }
+            self.queue_popup_redraw(&popup);
             return;
         }
 
@@ -503,6 +492,10 @@ impl CompositorHandler for State {
                 let output = output.cloned();
                 self.store_unmap_snapshot(&window, output.as_ref());
             }
+            if self.niri.layout.interactive_move_is_moving() {
+                let shell_root = self.niri.find_root_shell_surface(surface);
+                self.niri.queue_redraw_for_drag(&shell_root);
+            }
         }
 
         self.niri
@@ -533,6 +526,14 @@ impl ShmHandler for State {
 }
 
 impl State {
+    pub(super) fn queue_window_redraw(&mut self, root: &WlSurface, output: Option<Output>) {
+        if let Some(output) = output {
+            self.niri.queue_redraw(&output);
+            self.niri.queue_redraw_mru_output();
+        }
+        self.niri.queue_redraw_for_drag(root);
+    }
+
     pub fn add_default_dmabuf_pre_commit_hook(&mut self, surface: &WlSurface) {
         if !surface.is_alive() {
             error!("tried to add dmabuf pre-commit hook for a dead surface");
