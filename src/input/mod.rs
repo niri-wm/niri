@@ -185,6 +185,11 @@ impl State {
         // Make sure some logic like workspace clean-up has a chance to run before doing actions.
         self.niri.advance_animations();
 
+        // Don't move the cursor back after the user has started interacting.
+        if self.niri.startup_focus_pending && should_activate_monitors(&event) {
+            self.niri.startup_focus_pending = false;
+        }
+
         if self.niri.monitors_active {
             // Notify the idle-notifier of activity.
             if should_notify_activity(&event) {

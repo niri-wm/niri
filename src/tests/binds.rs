@@ -241,6 +241,50 @@ fn run(config: &str, input: &str) -> String {
 }
 
 #[test]
+fn delayed_startup_outputs_respect_focus_priority_and_input() {
+    use crate::tests::test_input_backend::TestInputDevice;
+
+    let config = r#"
+        output "headless-3" { focus-at-startup; }
+        output "headless-2" { focus-at-startup; }
+        output "headless-1" { focus-at-startup; }
+    "#;
+    for key_pressed in [false, true] {
+        let (mut f, id, _) = set_up(config);
+        f.niri_state().focus_default_monitor();
+        f.niri().startup_focus_pending = true;
+        f.niri_state()
+            .process_input_event(InputEvent::<TestInputBackend>::DeviceAdded {
+                device: TestInputDevice,
+            });
+        assert!(f.niri().startup_focus_pending);
+        if key_pressed {
+            f.niri_state()
+                .process_input_event(InputEvent::<TestInputBackend>::Keyboard {
+                    event: TestKeyboardKeyEvent {
+                        time: InputTime::from_micros(1),
+                        code: Keycode::new(38),
+                        state: KeyState::Pressed,
+                        count: 1,
+                    },
+                });
+            assert!(!f.niri().startup_focus_pending);
+        }
+
+        f.add_output(2, (1280, 720));
+        f.double_roundtrip(id);
+        let expected = f.niri_output(if key_pressed { 1 } else { 2 });
+        assert_eq!(f.niri().layout.active_output(), Some(&expected));
+        assert!(!f.niri().startup_focus_pending);
+
+        // A later hotplug must not take focus, even with higher config priority.
+        f.add_output(3, (1280, 720));
+        f.double_roundtrip(id);
+        assert_eq!(f.niri().layout.active_output(), Some(&expected));
+    }
+}
+
+#[test]
 fn combos() {
     let c = "
     binds {
