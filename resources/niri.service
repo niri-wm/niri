@@ -6,8 +6,13 @@ Wants=graphical-session-pre.target
 After=graphical-session-pre.target
 
 Wants=xdg-desktop-autostart.target
-Wants=oo7-daemon.service
 Before=xdg-desktop-autostart.target
+
+
+# oo7 is started only when it's present in the system
+# and if oo7 is absent then the service startup continue ahead
+# this is a fast fix for https://github.com/niri-wm/niri/issues/4951
+Wants=oo7-daemon.service
 
 [Service]
 Slice=session.slice
