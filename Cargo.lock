@@ -1719,15 +1719,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "keyframe"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60708bf7981518d09095d6f5673ce5cf6a64f1e0d9708b554f670e6d9d2bd9a9"
-dependencies = [
- "num-traits",
-]
-
-[[package]]
 name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2106,7 +2097,6 @@ dependencies = [
  "glam",
  "input",
  "insta",
- "keyframe",
  "libc",
  "libdisplay-info",
  "log",

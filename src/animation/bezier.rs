@@ -1,5 +1,3 @@
-use keyframe::EasingFunction;
-
 #[derive(Debug, Clone, Copy)]
 pub struct CubicBezier {
     x1: f64,
@@ -43,10 +41,8 @@ impl CubicBezier {
 
         (min_t + max_t) / 2.
     }
-}
 
-impl EasingFunction for CubicBezier {
-    fn y(&self, x: f64) -> f64 {
+    pub fn y(&self, x: f64) -> f64 {
         if x <= f64::EPSILON {
             return 0.;
         }
