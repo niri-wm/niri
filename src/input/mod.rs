@@ -354,6 +354,43 @@ impl State {
         )
     }
 
+    /// Clips a cursor movement to the outputs.
+    ///
+    /// /!\ The caller must make sure there is at least one output.
+    fn clip_motion_to_output(
+        &self,
+        pos: Point<f64, Logical>,
+        mut new_pos: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        if self
+            .niri
+            .global_space
+            .output_under(new_pos)
+            .next()
+            .is_none()
+        {
+            // We ended up outside the outputs and need to clip the movement to the edges.
+            if let Some(output) = self.niri.global_space.output_under(pos).next() {
+                // The old pointer was inside an output we can clip it back inside.
+                let geom = self.niri.global_space.output_geometry(output).unwrap();
+                new_pos.x = new_pos
+                    .x
+                    .clamp(geom.loc.x as f64, (geom.loc.x + geom.size.w - 1) as f64);
+                new_pos.y = new_pos
+                    .y
+                    .clamp(geom.loc.y as f64, (geom.loc.y + geom.size.h - 1) as f64);
+            } else {
+                // The pointer was not on any output, we move it to the first one we find.
+                // Safe to unwrap because the caller made sure there was at least one output.
+                let output = self.niri.global_space.outputs().next().unwrap();
+                let geom = self.niri.global_space.output_geometry(output).unwrap();
+                new_pos = center(geom).to_f64();
+            }
+        }
+
+        new_pos
+    }
+
     /// Computes the cursor position for the tablet event.
     ///
     /// This function handles the tablet output mapping, as well as coordinate clamping and aspect
@@ -414,6 +451,27 @@ impl State {
             // Do not keep ratio for the unified mode as this is what OpenTabletDriver expects.
             (geo, false, 1. / scale, Transform::Normal)
         };
+
+        // When in relative mode, we must move the pen like a mouse, except it can be clamped to a
+        // surface.
+        if self.niri.config.borrow().input.tablet.relative_mode {
+            let prev = self.niri.tablet_cursor_location.unwrap_or_else(|| {
+                let pointer = self.niri.seat.get_pointer().unwrap();
+                pointer.current_location()
+            });
+            // First, we move the cursor like the mouse
+            let mut pos = self.clip_motion_to_output(prev, prev + event.delta());
+
+            // Then, if it's targetting a window or mapped to an output we clamp it
+            if window_target.is_some() || mapped_output.is_some() {
+                pos -= target_geo.loc;
+                pos.x = pos.x.clamp(0.0, target_geo.size.w - px);
+                pos.y = pos.y.clamp(0.0, target_geo.size.h - px);
+                pos += target_geo.loc;
+            }
+
+            return Some(pos);
+        }
 
         let mut pos = {
             let size = transform.invert().transform_size(target_geo.size);
@@ -3182,33 +3240,7 @@ impl State {
             }
         }
 
-        if self
-            .niri
-            .global_space
-            .output_under(new_pos)
-            .next()
-            .is_none()
-        {
-            // We ended up outside the outputs and need to clip the movement.
-            if let Some(output) = self.niri.global_space.output_under(pos).next() {
-                // The pointer was previously on some output. Clip the movement against its
-                // boundaries.
-                let geom = self.niri.global_space.output_geometry(output).unwrap();
-                new_pos.x = new_pos
-                    .x
-                    .clamp(geom.loc.x as f64, (geom.loc.x + geom.size.w - 1) as f64);
-                new_pos.y = new_pos
-                    .y
-                    .clamp(geom.loc.y as f64, (geom.loc.y + geom.size.h - 1) as f64);
-            } else {
-                // The pointer was not on any output in the first place. Find one for it.
-                // Let's do the simple thing and just put it on the first output.
-                let output = self.niri.global_space.outputs().next().unwrap();
-                let geom = self.niri.global_space.output_geometry(output).unwrap();
-                new_pos = center(geom).to_f64();
-            }
-        }
-
+        new_pos = self.clip_motion_to_output(pos, new_pos);
         new_pos = self.maybe_clamp_to_window_grabbing_mouse(new_pos);
 
         if let Some(output) = self.niri.screenshot_ui.selection_output() {

@@ -92,6 +92,7 @@ input {
         map-to-output "eDP-1"
         // map-to-focused-output
         // map-to-focused-window
+        // relative-mode
         // left-handed
         // calibration-matrix 1.0 0.0 0.0 0.0 1.0 0.0
     }
@@ -324,6 +325,11 @@ Falls back to those when no window is focused (for example, in the overview).
 
     When the tablet is also mapped to a specific output via `map-to-output`, the `map-to-focused-window` flag will map the tablet to the active window on that output.
     If the tablet isn't mapped to any specific output, it will map the tablet to the current focused window regardless of where it is.
+
+- `relative-mode`: <sup>Since: next release</sup> moves the cursor like a mouse, instead of mapping the tablet ratio to the screen one.
+When the tablet can see the pen, the cursor gets updated relative to the cursor.
+
+    When the tablet is mapped to a specific output via any of the `map-to-*` flags, the cursor won't be allowed to escape that area.
 
 ### General Settings
 
