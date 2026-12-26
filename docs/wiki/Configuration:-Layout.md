@@ -10,6 +10,7 @@ layout {
     center-focused-column "never"
     always-center-single-column
     empty-workspace-above-first
+    keep-empty-nontrailing-workspaces
     default-column-display "tabbed"
     background-color "#003300"
     fullscreen-backdrop-color "#000000ff"
@@ -576,5 +577,17 @@ You can set this to `"transparent"`, or just a transparent color, to enable tran
 // Let fullscreen windows be semitransparent.
 layout {
     fullscreen-backdrop-color "transparent"
+}
+```
+
+### `keep-empty-nontrailing-workspaces`
+
+<sup>Since: next release</sup>
+
+If set, niri will not delete empty workspaces in between two or more non-empty workspaces. This is useful if you want to keep a specific workspace layout, even if some workspaces are empty.
+
+```kdl
+layout {
+    keep-empty-nontrailing-workspaces
 }
 ```
