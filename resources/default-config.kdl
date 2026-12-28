@@ -422,7 +422,7 @@ binds {
     // If the press action fires, the release action
     // is also guaranteed to fire.
     // This is useful for binds like push-to-talk.
-    // Alt+Shift {
+    // Control_R {
     //     press   { spawn "notify-send" "Enable push-to-talk!"; }
     //     release { spawn "notify-send" "Disable push-to-talk!"; }
     // }
