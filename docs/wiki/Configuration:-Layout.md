@@ -565,7 +565,7 @@ You can also set the color per-output [in the output config](./Configuration:-Ou
 
 ### `fullscreen-backdrop-color`
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 Set the backdrop color that niri draws behind fullscreen windows.
 By default, it is black.

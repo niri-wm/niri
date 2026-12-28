@@ -218,7 +218,7 @@ layer-rule {
 
 #### `focus-on-type-in-overview`
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 Set to `true` to make niri focus this surface when typing in the [Overview](./Overview.md).
 It is intended for app launchers, to enable "type to search" integration.

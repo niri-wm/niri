@@ -165,7 +165,7 @@ debug {
 
 ### `disable-pipewire-dmabuf`
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 Disable DMA-BUF sharing for PipeWire screencasts, forcing shared-memory buffers instead.
 
@@ -183,7 +183,7 @@ Make niri create its D-Bus interfaces even if it's not running as a `--session`.
 
 Useful for testing screencasting changes without having to relogin.
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 The main niri instance will automatically take back the interfaces once the new instance quits.
 
 ```kdl
@@ -346,7 +346,7 @@ debug {
 
 ### `disable-10bit-output`
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 By default, niri will try to output a 10-bit color format to the monitor (before falling back to 8-bit).
 However, this can currently cause problems on some Intel + NVIDIA mixed-GPU setups: the screen doesn't light up, or displays only white, etc.
@@ -403,7 +403,7 @@ binds {
 
 ### `nested-show-host-cursor`
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 Shows the host cursor when running niri as a nested window, on top of the nested niri cursor.
 

@@ -46,7 +46,7 @@ Before, it could only use the connector name.
 This means that named workspaces "stick" to their original output in more cases, reflecting their more permanent nature.
 Explicitly moving a named workspace to a different monitor will still update its original output.
 
-<sup>Since: next release</sup> You can now write multiple `open-on-output` lines.
+<sup>Since: 26.12</sup> You can now write multiple `open-on-output` lines.
 If the first output is not connected, the workspace will open on the second output, and so on.
 
 ```kdl

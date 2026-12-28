@@ -442,7 +442,7 @@ animations {
 
 ### Specifying `custom-shader` by Path
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 For animations that accept a `custom-shader`, you can also attach the shader by path, rather than writing it out inline.
 

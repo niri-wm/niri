@@ -1,6 +1,6 @@
 ### Overview
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 Applications can add hotkeys that work across the desktop using the [Global Shortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html) or the [xx-hotkey-v1] Wayland protocol.
 For example, Discord uses the portal for their keybinds like push-to-talk.

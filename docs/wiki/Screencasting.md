@@ -42,7 +42,7 @@ layer-rule {
 }
 ```
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 You can also set `kind="hide"` to hide the surface entirely instead of drawing a black rectangle.
 Careful: this way you could unintentionally expose sensitive data.
 

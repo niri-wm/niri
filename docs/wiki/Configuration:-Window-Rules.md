@@ -411,7 +411,7 @@ window-rule {
 <sup>Since: 0.1.9</sup> `open-on-output` can now use monitor manufacturer, model, and serial.
 Before, it could only use the connector name.
 
-<sup>Since: next release</sup> You can now write multiple `open-on-output` lines.
+<sup>Since: 26.12</sup> You can now write multiple `open-on-output` lines.
 If the first output is not connected, the window will open on the second output, and so on.
 
 ```kdl
@@ -611,7 +611,7 @@ window-rule {
 > This is because window title (and app ID) are not double-buffered in the Wayland protocol, so they are not tied to specific window contents.
 > There's no robust way for Firefox to synchronize visibly showing a different tab and changing the window title.
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 You can set `kind="hide"` to hide the window completely instead of drawing a black rectangle.
 
 > [!WARNING]
@@ -634,7 +634,7 @@ window-rule {
 
 #### `on-xdg-activate`
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 Set what niri does when a window requests activation through [xdg-activation](https://wayland.app/protocols/xdg-activation-v1).
 
@@ -663,7 +663,7 @@ window-rule {
 
 #### `grab-mouse-when-focused`
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 Forces your mouse to stay within the window while the window is in focus.
 Primarily intended for games that do not properly grab the mouse.
@@ -720,7 +720,7 @@ window-rule {
 }
 ```
 
-<sup>Since: next release</sup> You can set `variable-refresh-rate` to `"fullscreen-only"` to activate on-demand VRR only when this window is fullscreen on this output.
+<sup>Since: 26.12</sup> You can set `variable-refresh-rate` to `"fullscreen-only"` to activate on-demand VRR only when this window is fullscreen on this output.
 The window must cover the entire screen (when niri hides the top layer-shell layer).
 
 This mode will work even when there are overlays over the fullscreen window.
@@ -825,7 +825,7 @@ window-rule {
 
 #### `pinch-sensitivity`
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 Set the sensitivity of pinch gestures sent to a window.
 
@@ -1042,7 +1042,7 @@ https://github.com/user-attachments/assets/3f4cb1a4-40b2-4766-98b7-eec014c19509
 
 #### `offscreen-fps`
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 Keep a window redrawing even when it's invisible.
 
@@ -1182,7 +1182,7 @@ window-rule {
 }
 ```
 
-<sup>Since: next release</sup> Size override rules also apply to windows that are fullscreen and maximized-to-edges.
+<sup>Since: 26.12</sup> Size override rules also apply to windows that are fullscreen and maximized-to-edges.
 This can be useful to letterbox games on ultrawide monitors.
 
 ```kdl

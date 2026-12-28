@@ -16,7 +16,7 @@ binds {
 ```
 
 The hotkey consists of modifiers separated by `+` signs, followed by a trigger key in the end.
-The trigger key can be either an XKB key name or <sup>Since: next release</sup> a modifier.
+The trigger key can be either an XKB key name or <sup>Since: 26.12</sup> a modifier.
 
 Valid modifiers are:
 
@@ -89,7 +89,7 @@ For example, if you have US QWERTY and Russian layouts, and both `Mod+Z` and `Mo
 Also, binds that spell out the typed character have priority over binds that spell out an unshifted character.
 For example, on US QWERTY, `Mod+Shift+At` will have priority over `Mod+Shift+2` if both are configured.
 
-<sup>Since: next release</sup> You used to need to spell out the *unshifted* version of the trigger key.
+<sup>Since: 26.12</sup> You used to need to spell out the *unshifted* version of the trigger key.
 So to bind <kbd>&lt;</kbd> on US QWERTY you could use only `Mod+Shift+Comma` (since <kbd>,</kbd> is the unshifted version of that key).
 This is no longer the case: you can spell out either version of the key.
 
@@ -113,7 +113,7 @@ binds {
 }
 ```
 
-<sup>Since: next release</sup> Generic modifiers like `Shift` or `Alt` can be used as trigger keys.
+<sup>Since: 26.12</sup> Generic modifiers like `Shift` or `Alt` can be used as trigger keys.
 Binds consisting only of generic modifiers do not depend on the order that you press them:
 
 ```kdl
@@ -129,7 +129,7 @@ binds {
 
 ### Press and Release Bindings
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 Binds can be set to trigger on key press, on key release, or both.
 By default, binds trigger on key press.
@@ -243,7 +243,7 @@ binds {
 Both mouse wheel and touchpad scroll binds will prevent applications from receiving any scroll events when their modifiers are held down.
 For example, if you have a `Mod+WheelScrollDown` bind, then while holding `Mod`, all mouse wheel scrolling will be consumed by niri.
 
-<sup>Since: next release</sup> Mouse wheel bindings are consumed by niri per axis.
+<sup>Since: 26.12</sup> Mouse wheel bindings are consumed by niri per axis.
 If you bind just `Mod+WheelScrollDown` and hold `Mod`, niri will consume vertical scrolling, but not horizontal scrolling.
 
 ### Mouse Click Bindings
@@ -268,7 +268,7 @@ Note that binding `Mod+MouseLeft` or `Mod+MouseRight` will override the correspo
 
 ### Tablet Stylus Bindings
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 You can bind tablet stylus buttons using the following syntax.
 
@@ -543,7 +543,7 @@ binds {
 }
 ```
 
-<sup>Since: next release</sup> You can disable the notification that niri sends after capturing a screenshot with the `send-notification=false` property.
+<sup>Since: 26.12</sup> You can disable the notification that niri sends after capturing a screenshot with the `send-notification=false` property.
 
 ```kdl
 binds {
@@ -578,7 +578,7 @@ binds {
 
 #### `toggle-touchpad`
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 Toggle the touchpad on or off at runtime.
 This provides a quick way to disable the touchpad without editing the config file.
@@ -594,7 +594,7 @@ The toggle state resets when niri restarts, and applies to newly hot-plugged tou
 
 #### `move-column-to-new-workspace-below`, `move-column-to-new-workspace-above`, `move-window-to-new-workspace-below`, `move-window-to-new-workspace-above`
 
-<sup>Since: next release</sup>
+<sup>Since: 26.12</sup>
 
 Move the focused column or window to a new workspace, inserted right below or above the focused workspace.
 
@@ -617,7 +617,7 @@ Switch to a different workspace on the focused monitor.
 
 You can pass a workspace index or [name](./Configuration:-Named-Workspaces.md) to `focus-workspace`.
 
-<sup>Since: next release</sup> You can switch instantly using the `skip-animation=true` property (or `--skip-animation` in `niri msg action`).
+<sup>Since: 26.12</sup> You can switch instantly using the `skip-animation=true` property (or `--skip-animation` in `niri msg action`).
 
 ```kdl
 binds {

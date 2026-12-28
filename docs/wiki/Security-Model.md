@@ -49,7 +49,7 @@ Importantly, filtering just the Wayland socket (and leaving, for example, unrest
 
 > [!TIP]
 >
-> <sup>Since: next release</sup>
+> <sup>Since: 26.12</sup>
 > Niri automatically creates a filtered Wayland socket with the `-restricted` suffix.
 > For example, when the normal socket is `wayland-1`, the restricted one is called `wayland-1-restricted`.
 >
@@ -64,7 +64,7 @@ When the session is locked via [ext-session-lock](https://wayland.app/protocols/
 Only a very small set of safe actions is allowed.
 In particular, spawning will not work, with the exception of binds explicitly configured with `allow-when-locked=true`.
 
-<sup>Until: next release</sup>
+<sup>Until: 26.12</sup>
 Importantly, the **quit** action is allowed—you can always quit niri, even when on a lock screen.
 
 Be careful if you allow the **quit** action, or if your lock screen has a way to exit niri.

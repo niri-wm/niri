@@ -179,7 +179,7 @@ input {
 
 > [!TIP]
 >
-> <sup>Since: next release</sup>
+> <sup>Since: 26.12</sup>
 >
 > If you prefer to switch layouts with a modifier combo like <kbd>Alt</kbd><kbd>Shift</kbd>, consider using a niri release bind instead of an xkb option.
 > A niri bind still lets applications use <kbd>Alt</kbd><kbd>Shift</kbd><kbd>X</kbd> hotkeys.
@@ -258,7 +258,7 @@ A few settings are common between input devices:
 - `off`: if set, no events will be sent from this device.
 
 > [!TIP]
-> <sup>Since: next release</sup> For touchpads, you can also toggle them on/off at runtime using the [`toggle-touchpad` action](./Configuration:-Key-Bindings.md#toggle-touchpad), without editing the config.
+> <sup>Since: 26.12</sup> For touchpads, you can also toggle them on/off at runtime using the [`toggle-touchpad` action](./Configuration:-Key-Bindings.md#toggle-touchpad), without editing the config.
 
 A few settings are common between `touchpad`, `mouse`, `trackpoint`, and `trackball`:
 
@@ -279,7 +279,7 @@ Settings specific to `touchpad`s:
 - `dwtp`: disable-when-trackpointing.
 - `drag`: <sup>Since: 25.05</sup> can be `true` or `false`, controls if tap-and-drag is enabled.
 - `drag-lock`: <sup>Since: 25.02</sup> if set, lifting the finger off for a short time while dragging will not drop the dragged item. See the [libinput documentation](https://wayland.freedesktop.org/libinput/doc/latest/tapping.html#tap-and-drag).
-- `pinch-sensitivity`: <sup>Since: next release</sup> scales the sensitivity of pinch gestures sent to applications.
+- `pinch-sensitivity`: <sup>Since: 26.12</sup> scales the sensitivity of pinch gestures sent to applications.
   Values above `1.0` increase sensitivity, while values below `1.0` decrease it.
 - `tap-button-map`: can be `left-right-middle` or `left-middle-right`, controls which button corresponds to a two-finger tap and a three-finger tap.
 - `click-method`: can be `button-areas` or `clickfinger`, changes the [click method](https://wayland.freedesktop.org/libinput/doc/latest/clickpad-softbuttons.html).
@@ -319,7 +319,7 @@ Settings specific to `tablet`:
 
 - `map-to-focused-output`: <sup>Since: 26.04</sup> will map the tablet to the focused output, takes precedence over `map-to-output`.
 
-- `map-to-focused-window`: <sup>Since: next release</sup> will map the tablet to the focused window's geometry, takes precedence over `map-to-focused-output` and `map-to-output`.
+- `map-to-focused-window`: <sup>Since: 26.12</sup> will map the tablet to the focused window's geometry, takes precedence over `map-to-focused-output` and `map-to-output`.
 Falls back to those when no window is focused (for example, in the overview).
 
     When the tablet is also mapped to a specific output via `map-to-output`, the `map-to-focused-window` flag will map the tablet to the active window on that output.
@@ -395,7 +395,7 @@ input {
 }
 ```
 
-<sup>Since: next release</sup> You can optionally set `outputs-only`.
+<sup>Since: 26.12</sup> You can optionally set `outputs-only`.
 When true, focus only changes between monitors, instead of individual windows.
 
 ```kdl
