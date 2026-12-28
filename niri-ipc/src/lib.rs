@@ -41,7 +41,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! niri-ipc = "=26.4.0"
+//! niri-ipc = "=26.12.0"
 //! ```
 //!
 //! ## Features

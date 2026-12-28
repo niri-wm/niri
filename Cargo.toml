@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "26.4.0"
+version = "26.12.0"
 description = "A scrollable-tiling Wayland compositor"
 authors = ["Ivan Molodetskikh <yalterz@gmail.com>"]
 license = "GPL-3.0-or-later"
@@ -85,8 +85,8 @@ keyframe = { version = "1.1.1", default-features = false }
 libc = "0.2.189"
 libdisplay-info = "0.4.0"
 log = { version = "0.4", features = ["max_level_trace", "release_max_level_debug"] }
-niri-config = { version = "26.4.0", path = "niri-config" }
-niri-ipc = { version = "26.4.0", path = "niri-ipc", features = ["clap"] }
+niri-config = { version = "26.12.0", path = "niri-config" }
+niri-ipc = { version = "26.12.0", path = "niri-ipc", features = ["clap"] }
 ordered-float = "5"
 pango = { version = "0.21.5", features = ["v1_44"] }
 pangocairo = "0.21.5"
@@ -173,7 +173,7 @@ similar.opt-level = 3
 png.opt-level = 3
 
 [package.metadata.generate-rpm]
-version = "26.04"
+version = "26.12"
 assets = [
     { source = "target/release/niri", dest = "/usr/bin/", mode = "755" },
     { source = "resources/niri-session", dest = "/usr/bin/", mode = "755" },
