@@ -8,10 +8,12 @@ After=graphical-session-pre.target
 Wants=xdg-desktop-autostart.target
 Before=xdg-desktop-autostart.target
 
-
-# oo7 is started only when it's present in the system
-# and if oo7 is absent then the service startup continue ahead
-# this is a fast fix for https://github.com/niri-wm/niri/issues/4951
+# oo7 is a secret portal impl.
+# It doesn't start automatically, and doesn't work if not started...
+# In GNOME, gnome-session starts it, and here we need to do it ourselves.
+# This doesn't break even if oo7 is missing or not used as the portal impl.
+# https://github.com/niri-wm/niri/issues/4951
+# https://github.com/linux-credentials/oo7/issues/603#issuecomment-6232178820
 Wants=oo7-daemon.service
 
 [Service]
