@@ -386,6 +386,8 @@ fn make_bind(key: Key, id: u32) -> Bind {
         allow_when_locked: false,
         allow_inhibiting: true,
         hotkey_overlay_title: None,
+        sensitivity: None,
+        natural_scroll: false,
     }
 }
 
