@@ -7,11 +7,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::{env, io, process};
 
-use anyhow::Context;
+use anyhow::{bail, Context};
 use async_channel::{Receiver, Sender, TrySendError};
 use calloop::futures::Scheduler;
 use calloop::io::Async;
-use directories::BaseDirs;
 use futures_util::io::{AsyncReadExt, BufReader};
 use futures_util::{select_biased, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, FutureExt as _};
 use niri_config::OutputName;
@@ -20,6 +19,7 @@ use niri_ipc::{
     Action, Event, KeyboardLayouts, OutputConfigChanged, Overview, Reply, Request, Response,
     Timestamp, WindowLayout, Workspace,
 };
+use smithay::backend::input::InputTime;
 use smithay::desktop::layer_map_for_output;
 use smithay::input::pointer::{
     CursorIcon, CursorImageStatus, Focus, GrabStartData as PointerGrabStartData,
@@ -31,6 +31,7 @@ use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer};
 
 use crate::backend::IpcOutputMap;
+use crate::handlers::image_copy_capture::{source_mapped_id, source_output};
 use crate::input::pick_window_grab::PickWindowGrab;
 use crate::layout::workspace::WorkspaceId;
 use crate::niri::State;
@@ -79,7 +80,7 @@ impl IpcServer {
         let socket_path = if let Some(wayland_socket_name) = wayland_socket_name {
             let wayland_socket_name = wayland_socket_name.to_string_lossy();
             let socket_name = format!("niri.{wayland_socket_name}.{}.sock", process::id());
-            let mut socket_path = socket_dir();
+            let mut socket_path = socket_dir()?;
             socket_path.push(socket_name);
 
             let listener = UnixListener::bind(&socket_path).context("error binding socket")?;
@@ -144,12 +145,14 @@ impl Drop for IpcServer {
     }
 }
 
-fn socket_dir() -> PathBuf {
-    BaseDirs::new()
-        .as_ref()
-        .and_then(|x| x.runtime_dir())
-        .map(|x| x.to_owned())
-        .unwrap_or_else(env::temp_dir)
+fn socket_dir() -> anyhow::Result<PathBuf> {
+    // Follows the logic in ListeningSocket::bind().
+    let runtime_dir = env::var_os("XDG_RUNTIME_DIR").context("$XDG_RUNTIME_DIR is not set")?;
+    let runtime_dir = PathBuf::from(runtime_dir);
+    if !runtime_dir.is_absolute() {
+        bail!("$XDG_RUNTIME_DIR is not absolute: {runtime_dir:?}");
+    }
+    Ok(runtime_dir)
 }
 
 fn on_new_ipc_client(state: &mut State, stream: UnixStream) {
@@ -388,7 +391,9 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
                 // Make sure some logic like workspace clean-up has a chance to run before doing
                 // actions.
                 state.niri.advance_animations();
-                state.do_action(action, false);
+                // This action didn't come from an input, so just use the current time.
+                let time = InputTime::now();
+                state.do_action(action, false, time);
                 let _ = tx.send_blocking(());
             });
 
@@ -906,6 +911,71 @@ impl State {
             }
         }
 
+        // Check ext-image-copy-capture casts.
+        //
+        // Unlike wlr-screencopy, a session is an explicit protocol object, so
+        // the cast lifetime is tied to it. Dead sessions are already dropped by
+        // refresh_image_copy_capture(), which runs before this. Sessions which
+        // have requested only one frame are screenshots, not casts.
+        let output_sessions = self
+            .niri
+            .image_copy_sessions
+            .iter()
+            .filter(|s| s.is_cast())
+            .map(|s| {
+                (
+                    niri_ipc::CastKind::ExtImageCopyCapture,
+                    s.session_id,
+                    s.stream_id,
+                    s.session.source(),
+                    s.credentials,
+                )
+            });
+        let cursor_sessions = self
+            .niri
+            .image_copy_cursor_sessions
+            .iter()
+            .filter(|s| s.is_cast())
+            .map(|s| {
+                (
+                    niri_ipc::CastKind::ExtImageCopyCaptureCursor,
+                    s.session_id,
+                    s.stream_id,
+                    s.session.source(),
+                    s.credentials,
+                )
+            });
+        for (kind, session_id, stream_id, source, credentials) in
+            output_sessions.chain(cursor_sessions)
+        {
+            let target = if let Some(output) = source_output(&source) {
+                niri_ipc::CastTarget::Output {
+                    name: output.name(),
+                }
+            } else if let Some(id) = source_mapped_id(&source) {
+                niri_ipc::CastTarget::Window { id: id.get() }
+            } else {
+                niri_ipc::CastTarget::Nothing {}
+            };
+
+            let stream_id = stream_id.get();
+            seen.insert(stream_id);
+
+            if !state.casts.contains_key(&stream_id) {
+                let cast = niri_ipc::Cast {
+                    session_id: session_id.get(),
+                    stream_id,
+                    kind,
+                    target,
+                    is_dynamic_target: false,
+                    is_active: true,
+                    pid: credentials.map(|creds| creds.pid),
+                    pw_node_id: None,
+                };
+                events.push(Event::CastStartedOrChanged { cast });
+            }
+        }
+
         // Check for stopped casts.
         for stream_id in state.casts.keys() {
             if !seen.contains(stream_id) {
@@ -919,6 +989,24 @@ impl State {
             state.apply(event.clone());
             server.send_event(event);
         }
+    }
+
+    pub fn ipc_refresh_touchpad(&mut self) {
+        let Some(server) = &self.niri.ipc_server else {
+            return;
+        };
+
+        let mut state = server.event_stream_state.borrow_mut();
+        let state = &mut state.touchpad;
+        let on = !self.niri.touchpad_disabled_by_toggle;
+
+        if state.on == on {
+            return;
+        }
+
+        let event = Event::TouchpadToggled { on };
+        state.apply(event.clone());
+        server.send_event(event);
     }
 
     pub fn ipc_config_loaded(&mut self, failed: bool) {

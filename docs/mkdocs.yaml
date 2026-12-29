@@ -78,6 +78,7 @@ nav:
     - Tabs: Tabs.md
     - Overview: Overview.md
     - Screencasting: Screencasting.md
+    - Global Shortcuts: Global-Shortcuts.md
     - Layer‐Shell Components: Layer‐Shell-Components.md
     - IPC, niri msg: IPC.md
     - Application-Specific Issues: Application-Issues.md
@@ -88,6 +89,7 @@ nav:
     - Window Effects: Window-Effects.md
     - Packaging niri: Packaging-niri.md
     - Integrating niri: Integrating-niri.md
+    - Security Model: Security-Model.md
     - Accessibility: Accessibility.md
     - Name and Logo: Name-and-Logo.md
     - FAQ: FAQ.md

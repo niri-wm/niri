@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
@@ -28,7 +27,7 @@ pub struct Cli {
     pub session: bool,
     /// Command to run upon compositor startup.
     #[arg(last = true)]
-    pub command: Vec<OsString>,
+    pub command: Vec<String>,
 
     #[command(subcommand)]
     pub subcommand: Option<Sub>,
@@ -43,6 +42,9 @@ pub enum Sub {
         /// Format output as JSON.
         #[arg(short, long)]
         json: bool,
+        /// Print the IPC request as JSON instead of sending it.
+        #[arg(long)]
+        print_request: bool,
     },
     /// Validate the config file.
     Validate {
@@ -109,6 +111,8 @@ pub enum Msg {
     OverviewState,
     /// List screencasts.
     Casts,
+    /// Send a raw JSON request to the compositor, reading from stdin.
+    RawRequest,
 }
 
 #[derive(Clone, Debug, clap::ValueEnum)]
