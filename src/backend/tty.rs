@@ -6,7 +6,7 @@ use std::iter::zip;
 use std::num::NonZeroU64;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -517,12 +517,69 @@ impl<D: Device> Device for ConnectorProbe<'_, D> {
 
 enum ConnectorScan {
     Unavailable,
+    // A replacement may reuse the same device ID, but never the old DRM fd.
+    Removed,
+    // A session pause alone need not wake a GPU with no connected displays.
+    PausedIdle,
     Scanned {
         unreadable: HashSet<connector::Handle>,
     },
 }
 
 impl ConnectorScan {
+    fn pause(
+        &mut self,
+        power: Option<PowerState>,
+        mut connectors: impl Iterator<Item = connector::State>,
+    ) {
+        if matches!(self, Self::Removed) {
+            return;
+        }
+
+        // Sleep and VT notifications can overlap. A device event invalidates either pause.
+        *self = if power == Some(PowerState::Suspended)
+            && (self.is_complete() || matches!(self, Self::PausedIdle))
+            && connectors.all(|state| state == connector::State::Disconnected)
+        {
+            Self::PausedIdle
+        } else {
+            Self::Unavailable
+        };
+    }
+
+    fn on_paused_udev(&mut self, id: dev_t, event: &UdevEvent) {
+        let changed = match event {
+            UdevEvent::Added { device_id, .. }
+            | UdevEvent::Changed { device_id }
+            | UdevEvent::Removed { device_id } => *device_id,
+        };
+        if changed != id || matches!(self, Self::Removed) {
+            return;
+        }
+        *self = match event {
+            UdevEvent::Removed { .. } => Self::Removed,
+            _ => Self::Unavailable,
+        };
+    }
+
+    fn take_device_for_resume(
+        &self,
+        id: dev_t,
+        ignored: bool,
+        new_devices: &mut HashMap<dev_t, PathBuf>,
+    ) -> bool {
+        if ignored {
+            new_devices.remove(&id);
+            return false;
+        }
+        // Leave a replacement in the list for device_added() after the old fd is closed.
+        !matches!(self, Self::Removed) && new_devices.remove(&id).is_some()
+    }
+
+    fn needs_resume_probe(&self, force_disable: bool) -> bool {
+        force_disable || !matches!(self, Self::PausedIdle)
+    }
+
     fn is_current(&self, handle: connector::Handle) -> bool {
         matches!(self, Self::Scanned { unreadable } if !unreadable.contains(&handle))
     }
@@ -1617,6 +1674,16 @@ impl Tty {
 
     fn cancel_gpu_work(&mut self, niri: &mut Niri) {
         niri.startup_focus_pending = false;
+        for device in self.devices.values_mut() {
+            if let Some(retry) = device.connector_scan_retry.take() {
+                niri.event_loop.remove(retry);
+            }
+            device.last_scan.pause(
+                self.gpu_power.get(&device.power_key).map(|p| p.state),
+                device.drm_scanner.connectors().values().map(|c| c.state()),
+            );
+        }
+
         for power in self.gpu_power.values_mut() {
             if let Some(token) = power.suspend_timer.take() {
                 niri.event_loop.remove(token);
@@ -1628,13 +1695,6 @@ impl Tty {
                 power.state = PowerState::Suspended;
             }
             *power.wakeup_state.lock().unwrap_or_else(|e| e.into_inner()) = WakeupState::Cancelled;
-        }
-
-        for device in self.devices.values_mut() {
-            if let Some(retry) = device.connector_scan_retry.take() {
-                niri.event_loop.remove(retry);
-            }
-            device.last_scan = ConnectorScan::Unavailable;
         }
 
         for mut pending in self.pending_device_inits.drain().map(|(_, v)| v) {
@@ -1790,13 +1850,16 @@ impl Tty {
     fn on_udev_event(&mut self, niri: &mut Niri, event: UdevEvent) {
         let _span = tracy_client::span!("Tty::on_udev_event");
 
+        if !self.gpu_access_allowed() {
+            for (node, device) in &mut self.devices {
+                device.last_scan.on_paused_udev(node.dev_id(), &event);
+            }
+            debug!("deferring {event:?} while GPU access is paused");
+            return;
+        }
+
         match event {
             UdevEvent::Added { device_id, path } => {
-                if !self.gpu_access_allowed() {
-                    debug!("skipping UdevEvent::Added while GPU access is paused");
-                    return;
-                }
-
                 // A new GPU belongs to a later hotplug, not the initial output selection.
                 if niri.startup_focus_pending
                     && !self
@@ -1816,22 +1879,8 @@ impl Tty {
                     warn!("error adding device: {err:?}");
                 }
             }
-            UdevEvent::Changed { device_id } => {
-                if !self.gpu_access_allowed() {
-                    debug!("skipping UdevEvent::Changed while GPU access is paused");
-                    return;
-                }
-
-                self.device_changed(device_id, niri)
-            }
-            UdevEvent::Removed { device_id } => {
-                if !self.gpu_access_allowed() {
-                    debug!("skipping UdevEvent::Removed while GPU access is paused");
-                    return;
-                }
-
-                self.device_removed(device_id, niri)
-            }
+            UdevEvent::Changed { device_id } => self.device_changed(device_id, niri),
+            UdevEvent::Removed { device_id } => self.device_removed(device_id, niri),
         }
     }
 
@@ -1855,6 +1904,9 @@ impl Tty {
                 self.libinput.suspend();
 
                 for device in self.devices.values_mut() {
+                    if !device.drm.is_active() {
+                        continue;
+                    }
                     device.drm.pause();
 
                     if let Some(lease_state) = &mut device.drm_lease_state {
@@ -1893,33 +1945,31 @@ impl Tty {
             .map(|(device_id, path)| (device_id, path.to_owned()))
             .collect::<HashMap<_, _>>();
 
-        let removed_devices = self
-            .devices
-            .keys()
-            .filter(|node| {
-                !device_list.contains_key(&node.dev_id()) || self.ignored_nodes.contains(node)
-            })
-            .copied()
-            .collect::<Vec<_>>();
-
-        let remaining_devices = self
-            .devices
-            .keys()
-            .filter(|node| {
-                device_list.contains_key(&node.dev_id()) && !self.ignored_nodes.contains(node)
-            })
-            .copied()
-            .collect::<Vec<_>>();
+        let mut remaining_devices = Vec::new();
+        let mut removed_devices = Vec::new();
+        for (&node, device) in &self.devices {
+            if device.last_scan.take_device_for_resume(
+                node.dev_id(),
+                self.ignored_nodes.contains(&node),
+                &mut device_list,
+            ) {
+                remaining_devices.push(node);
+            } else {
+                removed_devices.push(node);
+            }
+        }
 
         for node in removed_devices {
-            device_list.remove(&node.dev_id());
             self.device_removed(node.dev_id(), niri);
         }
 
+        let force_disable = self
+            .config
+            .borrow()
+            .debug
+            .force_disable_connectors_on_resume;
         let mut waking = HashSet::new();
         for node in remaining_devices {
-            device_list.remove(&node.dev_id());
-
             let key = self.gpu_power_key(node);
             let is_suspended = self
                 .gpu_power
@@ -1934,12 +1984,12 @@ impl Tty {
                 .unwrap_or(false);
 
             if is_suspended {
-                // Hotplug events while away from this VT were ignored.
-                if waking.insert(key) {
-                    self.reset_wakeup_state_by_key(niri, key, false);
-                    if self.start_gpu_wakeup(niri, node, false).is_err() {
-                        warn!("couldn't resume secondary GPU {node:?}");
-                    }
+                let scan = &self.devices[&node].last_scan;
+                if scan.needs_resume_probe(force_disable)
+                    && waking.insert(key)
+                    && self.start_gpu_wakeup(niri, node, false).is_err()
+                {
+                    warn!("couldn't resume secondary GPU {node:?}");
                 }
                 continue;
             }
@@ -5964,6 +6014,86 @@ mod tests {
         assert!(retry.is_complete());
         assert!(retry.is_current(failed));
         assert!(retry.is_current(other));
+    }
+
+    #[test]
+    fn resume_leaves_only_known_disconnected_gpus_asleep() {
+        use connector::State::{Connected, Disconnected, Unknown};
+
+        let complete = || ConnectorScan::Scanned {
+            unreadable: HashSet::new(),
+        };
+        let suspended = Some(PowerState::Suspended);
+        let disconnected = || [Disconnected].into_iter();
+        let mut scan = complete();
+        // PrepareForSleep and PauseSession can both run before a single resume.
+        for _ in 0..2 {
+            scan.pause(suspended, disconnected());
+            assert!(!scan.needs_resume_probe(false));
+            assert!(scan.needs_resume_probe(true));
+        }
+
+        let hotplug = UdevEvent::Changed { device_id: 2 };
+        scan.on_paused_udev(1, &hotplug);
+        assert!(!scan.needs_resume_probe(false));
+        scan.on_paused_udev(2, &hotplug);
+        assert!(scan.needs_resume_probe(false));
+        scan.pause(suspended, disconnected());
+        assert!(scan.needs_resume_probe(false));
+
+        let waking = PowerState::WakingUp {
+            hotplug: WakeHotplug::Pending,
+        };
+        for (power, state) in [
+            (suspended, Connected),
+            (suspended, Unknown),
+            (Some(waking), Disconnected),
+            (Some(PowerState::Active), Disconnected),
+            (None, Disconnected),
+        ] {
+            let mut scan = complete();
+            scan.pause(power, [Disconnected, state].into_iter());
+            assert!(scan.needs_resume_probe(false));
+        }
+
+        let mut partial = ConnectorScan::Scanned {
+            unreadable: HashSet::from([control::from_u32(17).unwrap()]),
+        };
+        partial.pause(suspended, disconnected());
+        assert!(partial.needs_resume_probe(false));
+    }
+
+    #[test]
+    fn resume_reopens_a_replaced_drm_node() {
+        let id = 2;
+        let path = PathBuf::from("/dev/dri/card1");
+        let devices = || HashMap::from([(id, path.clone())]);
+        let mut scan = ConnectorScan::PausedIdle;
+        scan.on_paused_udev(id, &UdevEvent::Removed { device_id: 1 });
+        assert!(!scan.needs_resume_probe(false));
+        assert!(!scan.take_device_for_resume(id, false, &mut HashMap::new()));
+        scan.on_paused_udev(id, &UdevEvent::Changed { device_id: id });
+        let mut new = devices();
+        assert!(scan.take_device_for_resume(id, false, &mut new));
+        assert!(new.is_empty());
+        assert!(scan.needs_resume_probe(false));
+
+        scan.on_paused_udev(id, &UdevEvent::Removed { device_id: id });
+        assert!(!scan.take_device_for_resume(id, false, &mut HashMap::new()));
+        scan.on_paused_udev(
+            id,
+            &UdevEvent::Added {
+                device_id: id,
+                path: path.clone(),
+            },
+        );
+        scan.on_paused_udev(id, &UdevEvent::Changed { device_id: id });
+        scan.pause(Some(PowerState::Suspended), std::iter::empty());
+        let mut new = devices();
+        assert!(!scan.take_device_for_resume(id, false, &mut new));
+        assert_eq!(new.get(&id), Some(&path));
+        assert!(!scan.take_device_for_resume(id, true, &mut new));
+        assert!(new.is_empty());
     }
 
     #[test]
