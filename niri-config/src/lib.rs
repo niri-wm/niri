@@ -14,7 +14,8 @@
 extern crate tracing;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::Write as _;
@@ -40,6 +41,7 @@ pub mod layout;
 pub mod misc;
 pub mod output;
 pub mod recent_windows;
+mod screenshot;
 pub mod utils;
 pub mod window_rule;
 pub mod workspace;
@@ -57,10 +59,13 @@ pub use crate::misc::*;
 pub use crate::output::{Output, OutputName, Outputs, Position, Vrr};
 use crate::recent_windows::RecentWindowsPart;
 pub use crate::recent_windows::{MruDirection, MruFilter, MruPreviews, MruScope, RecentWindows};
+pub use crate::screenshot::{Screenshot, ScreenshotBackground, ScreenshotPadding};
+use crate::screenshot::{ScreenshotPart, ScreenshotStyle};
 pub use crate::utils::FloatOrInt;
 use crate::utils::{expand_home_path, Flag, MergeWith as _};
 pub use crate::window_rule::{
     FloatingPosition, OnXdgActivate, PopupsRule, RelativeTo, ResolvedPopupsRules, WindowRule,
+    WindowScreenshotRule,
 };
 pub use crate::workspace::{Workspace, WorkspaceLayoutPart};
 
@@ -76,6 +81,8 @@ pub struct Config {
     pub prefer_no_csd: bool,
     pub cursor: Cursor,
     pub screenshot_path: ScreenshotPath,
+    pub screenshot: Screenshot,
+    screenshot_styles: BTreeMap<String, WindowScreenshotRule>,
     pub clipboard: Clipboard,
     pub hotkey_overlay: HotkeyOverlay,
     pub config_notification: ConfigNotification,
@@ -166,6 +173,7 @@ where
                 "output"
                     | "spawn-at-startup"
                     | "spawn-sh-at-startup"
+                    | "screenshot-style"
                     | "window-rule"
                     | "layer-rule"
                     | "workspace"
@@ -215,6 +223,26 @@ where
                 }
                 "spawn-at-startup" => m_push!(spawn_at_startup),
                 "spawn-sh-at-startup" => m_push!(spawn_sh_at_startup),
+                "screenshot-style" => {
+                    let style = ScreenshotStyle::decode_node(node, ctx)?;
+                    let name = &node.arguments[0].literal;
+                    if style.name.trim().is_empty() {
+                        ctx.emit_error(DecodeError::conversion(
+                            name,
+                            "screenshot style name cannot be empty",
+                        ));
+                        continue;
+                    }
+                    match config.borrow_mut().screenshot_styles.entry(style.name) {
+                        Entry::Vacant(slot) => {
+                            slot.insert(style.options);
+                        }
+                        Entry::Occupied(slot) => ctx.emit_error(DecodeError::conversion(
+                            name,
+                            format!("duplicate screenshot style {:?}", slot.key()),
+                        )),
+                    }
+                }
                 "window-rule" => m_push!(window_rules),
                 "layer-rule" => m_push!(layer_rules),
                 "workspace" => m_push!(workspaces),
@@ -246,6 +274,15 @@ where
                 "screenshot-path" => {
                     let part = knuffel::Decode::decode_node(node, ctx)?;
                     config.borrow_mut().screenshot_path = part;
+                }
+
+                "screenshot" => {
+                    let part = ScreenshotPart::decode_node(node, ctx)?;
+                    let mut config = config.borrow_mut();
+                    if let Some(path) = part.path {
+                        config.screenshot_path = path;
+                    }
+                    config.screenshot.merge_with(&part.style);
                 }
 
                 "layout" => {
@@ -448,6 +485,20 @@ where
                         "node",
                         format!("unexpected node `{}`", name.escape_default()),
                     ));
+                }
+            }
+        }
+
+        // A style may be defined after its binding or in another included file.
+        if recursion == 0 {
+            let config = config.borrow();
+            for bind in &config.binds.0 {
+                for action in [bind.press_action(), bind.release_action()] {
+                    if let Some(Action::ScreenshotWindow(capture)) = action {
+                        if let Err(err) = capture.resolve_style(&config) {
+                            ctx.emit_error(DecodeError::Custom(err.into()));
+                        }
+                    }
                 }
             }
         }
@@ -773,6 +824,30 @@ mod tests {
         assert!(
             err.contains(message),
             "expected {message:?} in parse error:\n{err}"
+        );
+    }
+
+    #[test]
+    fn screenshot_style_errors() {
+        assert_parse_error(
+            r#"screenshot-style "  ""#,
+            "screenshot style name cannot be empty",
+        );
+        assert_parse_error(
+            r#"screenshot-style "a"; screenshot-style "a""#,
+            "duplicate screenshot style",
+        );
+        assert_parse_error(
+            r#"binds { Alt+Print { screenshot-window style="missing"; }; }"#,
+            "unknown screenshot style",
+        );
+        assert_parse_error(
+            r#"binds { Alt+Print { release { screenshot-window style="missing"; }; }; }"#,
+            "unknown screenshot style",
+        );
+        assert_parse_error(
+            r#"screenshot-style "a" { path "file.png"; }"#,
+            "unexpected node",
         );
     }
 
@@ -2013,6 +2088,27 @@ mod tests {
                     "~/Screenshots/screenshot.png",
                 ),
             ),
+            screenshot: Screenshot {
+                window_background: Transparent,
+                include_shadows: false,
+                clip_to_geometry: false,
+                padding: ScreenshotPadding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                },
+                padding_background: Transparent,
+                blur: BlurPart {
+                    off: false,
+                    on: false,
+                    passes: None,
+                    offset: None,
+                    noise: None,
+                    saturation: None,
+                },
+            },
+            screenshot_styles: {},
             clipboard: Clipboard {
                 disable_primary: true,
             },
@@ -2379,6 +2475,14 @@ mod tests {
                         active_gradient: None,
                         inactive_gradient: None,
                         urgent_gradient: None,
+                    },
+                    screenshot: WindowScreenshotRule {
+                        window_background: None,
+                        include_shadows: None,
+                        clip_to_geometry: None,
+                        padding: None,
+                        padding_background: None,
+                        blur: None,
                     },
                     draw_border_with_background: None,
                     opacity: None,
@@ -3022,7 +3126,7 @@ mod tests {
                 ],
             },
         }
-        "#);
+    "#);
     }
 
     fn diff_lines(expected: &str, actual: &str) -> String {

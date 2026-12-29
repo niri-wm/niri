@@ -452,7 +452,7 @@ pub(crate) async fn process_action(
 
     let (tx, rx) = async_channel::bounded(1);
 
-    let action = niri_config::Action::from(action);
+    let action = niri_config::Action::try_from(action).map_err(|err| err.to_string())?;
     event_loop.insert_idle(move |state| {
         // Finish workspace cleanup before running the action.
         state.niri.advance_animations();

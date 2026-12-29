@@ -1058,6 +1058,13 @@ pub struct BlurPart {
     pub saturation: Option<FloatOrInt<0, 1000>>,
 }
 
+impl MergeWith<Self> for BlurPart {
+    fn merge_with(&mut self, part: &Self) {
+        merge_on_off!((self, part));
+        merge_clone_opt!((self, part), passes, offset, noise, saturation);
+    }
+}
+
 impl MergeWith<BlurPart> for Blur {
     fn merge_with(&mut self, part: &BlurPart) {
         self.off |= part.off;

@@ -245,6 +245,10 @@ pub struct WindowCapture {
     // Only IPC can supply a path or window ID.
     pub path: Option<String>,
     pub id: Option<u64>,
+    #[knuffel(property)]
+    pub(super) style: Option<String>,
+    #[knuffel(flatten(child))]
+    pub(super) overrides: crate::WindowScreenshotRule,
 }
 
 // Remember to add new actions to the CLI enum too.
@@ -593,9 +597,11 @@ pub enum Action {
     TestAction,
 }
 
-impl From<niri_ipc::Action> for Action {
-    fn from(value: niri_ipc::Action) -> Self {
-        match value {
+impl TryFrom<niri_ipc::Action> for Action {
+    type Error = miette::Error;
+
+    fn try_from(value: niri_ipc::Action) -> Result<Self, Self::Error> {
+        Ok(match value {
             niri_ipc::Action::Quit { skip_confirmation } => Self::Quit(skip_confirmation),
             niri_ipc::Action::ChangeVt { vt } => Self::ChangeVt(vt),
             niri_ipc::Action::PowerOffMonitors {} => Self::PowerOffMonitors,
@@ -620,13 +626,35 @@ impl From<niri_ipc::Action> for Action {
                 show_pointer,
                 send_notification,
                 path,
-            } => Self::ScreenshotWindow(Box::new(WindowCapture {
-                id,
-                write_to_disk,
-                show_pointer,
-                send_notification,
-                path,
-            })),
+                style,
+                include_shadows,
+                clip_to_geometry,
+                window_background,
+                padding,
+                padding_background,
+                blur,
+            } => {
+                let overrides = crate::WindowScreenshotRule {
+                    blur: blur.map(TryInto::try_into).transpose()?,
+                    include_shadows,
+                    clip_to_geometry,
+                    window_background: window_background.as_deref().map(str::parse).transpose()?,
+                    padding: padding.as_deref().map(str::parse).transpose()?,
+                    padding_background: padding_background
+                        .as_deref()
+                        .map(str::parse)
+                        .transpose()?,
+                };
+                Self::ScreenshotWindow(Box::new(WindowCapture {
+                    write_to_disk,
+                    show_pointer,
+                    send_notification,
+                    path,
+                    id,
+                    style,
+                    overrides,
+                }))
+            }
             niri_ipc::Action::ToggleKeyboardShortcutsInhibit {} => {
                 Self::ToggleKeyboardShortcutsInhibit
             }
@@ -965,7 +993,7 @@ impl From<niri_ipc::Action> for Action {
             niri_ipc::Action::UnsetWindowUrgent { id } => Self::UnsetWindowUrgent(id),
             niri_ipc::Action::LoadConfigFile { path } => Self::LoadConfigFile(path),
             niri_ipc::Action::ForceSendFrameCallbacks {} => Self::ForceSendFrameCallbacks,
-        }
+        })
     }
 }
 

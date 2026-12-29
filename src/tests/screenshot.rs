@@ -54,6 +54,31 @@ fn ipc_action(f: &mut Fixture, action: niri_ipc::Action) -> niri_ipc::Reply {
 }
 
 #[test]
+fn included_bind_can_use_a_style_defined_in_the_parent_file() {
+    let dir = xshell::Shell::new().unwrap().create_temp_dir().unwrap();
+    std::fs::write(
+        dir.path().join("binds.kdl"),
+        r#"binds { Alt+Print { screenshot-window style="pretty"; }; }"#,
+    )
+    .unwrap();
+    let config = Config::parse(
+        &dir.path().join("config.kdl"),
+        r#"
+        include "./binds.kdl"
+        screenshot-style "pretty" { padding 24; }
+        "#,
+    )
+    .config
+    .unwrap();
+    let Some(niri_config::Action::ScreenshotWindow(bind)) = config.binds.0[0].press_action() else {
+        panic!("expected screenshot-window")
+    };
+    let style = bind.resolve_style(&config).unwrap();
+    let pad = style.padding.unwrap();
+    assert_eq!([pad.top, pad.right, pad.bottom, pad.left], [24.; 4]);
+}
+
+#[test]
 fn ipc_waits_for_screenshot_writes_and_reports_failures() {
     use niri_ipc::{Action, Response};
 
@@ -68,14 +93,21 @@ fn ipc_waits_for_screenshot_writes_and_reports_failures() {
                     id: None,
                     write_to_disk,
                     show_pointer: false,
-                    send_notification: false,
+                    send_notification: true,
                     path,
+                    style: None,
+                    window_background: None,
+                    padding: None,
+                    padding_background: None,
+                    blur: None,
+                    include_shadows: None,
+                    clip_to_geometry: None,
                 }
             } else {
                 Action::ScreenshotScreen {
                     write_to_disk,
                     show_pointer: false,
-                    send_notification: false,
+                    send_notification: true,
                     path,
                 }
             }
@@ -106,7 +138,7 @@ fn ipc_screen_capture_requires_an_unlocked_output() {
     let action = niri_ipc::Action::ScreenshotScreen {
         write_to_disk: true,
         show_pointer: false,
-        send_notification: false,
+        send_notification: true,
         path: None,
     };
     assert_eq!(
@@ -133,7 +165,7 @@ fn ipc_screenshot_uses_the_configured_path() {
     let action = niri_ipc::Action::ScreenshotScreen {
         write_to_disk: true,
         show_pointer: false,
-        send_notification: false,
+        send_notification: true,
         path: None,
     };
     f.niri().config.borrow_mut().screenshot_path.0 = Some(path.to_str().unwrap().to_owned());

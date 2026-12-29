@@ -7064,7 +7064,7 @@ impl Niri {
             show_pointer,
             send_notification,
             path,
-            id: _,
+            ..
         } = capture;
         let target = RenderTarget::ScreenCapture;
         if target.should_hide(mapped.rules().block_out_from) {
