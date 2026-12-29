@@ -1,6 +1,6 @@
 use std::iter::zip;
 
-use niri_config::CornerRadius;
+use niri_config::{Color, CornerRadius};
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use crate::render_helpers::renderer::NiriRenderer;
@@ -26,6 +26,16 @@ impl Shadow {
         self.config = config;
     }
 
+    pub(super) fn color(&self, is_active: bool) -> Color {
+        if is_active {
+            self.config.color
+        } else {
+            self.config
+                .inactive_color
+                .unwrap_or(self.config.color * 0.75)
+        }
+    }
+
     pub fn update_shaders(&mut self) {
         for elem in &mut self.shaders {
             elem.damage_all();
@@ -39,6 +49,25 @@ impl Shadow {
         radius: CornerRadius,
         scale: f64,
         alpha: f32,
+    ) {
+        self.update_render_elements_draw_behind(
+            win_size,
+            is_active,
+            radius,
+            scale,
+            alpha,
+            self.config.draw_behind_window,
+        );
+    }
+
+    pub(super) fn update_render_elements_draw_behind(
+        &mut self,
+        win_size: Size<f64, Logical>,
+        is_active: bool,
+        radius: CornerRadius,
+        scale: f64,
+        alpha: f32,
+        draw_behind_window: bool,
     ) {
         let ceil = |logical: f64| (logical * scale).ceil() / scale;
 
@@ -73,21 +102,14 @@ impl Shadow {
 
         let shader_size = box_size + Size::from((width, width)).upscale(2.);
 
-        let color = if is_active {
-            self.config.color
-        } else {
-            // Default to slightly more transparent.
-            self.config
-                .inactive_color
-                .unwrap_or(self.config.color * 0.75)
-        };
+        let color = self.color(is_active);
 
         let shader_geo = Rectangle::new(Point::from((-width, -width)), shader_size);
 
         // This is actually offset relative to shader_geo, this is handled below.
         let window_geo = Rectangle::new(Point::from((0., 0.)), win_size);
 
-        if !self.config.draw_behind_window {
+        if !draw_behind_window {
             let top_left = ceil(f64::from(win_radius.top_left));
             let top_right = f64::min(win_size.w - top_left, ceil(f64::from(win_radius.top_right)));
             let bottom_left = f64::min(

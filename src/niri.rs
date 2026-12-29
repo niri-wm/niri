@@ -1,3 +1,5 @@
+mod screenshot;
+
 use std::cell::{Cell, LazyCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -158,9 +160,7 @@ use crate::layer::mapped::LayerSurfaceRenderElement;
 use crate::layer::MappedLayer;
 use crate::layout::tile::TileRenderElement;
 use crate::layout::workspace::{Workspace, WorkspaceId};
-use crate::layout::{
-    HitType, Layout, LayoutElement as _, LayoutElementRenderElement, MonitorRenderElement,
-};
+use crate::layout::{HitType, Layout, LayoutElement as _, MonitorRenderElement};
 use crate::niri_render_elements;
 use crate::protocols::ext_workspace::{self, ExtWorkspaceManagerState};
 use crate::protocols::foreign_toplevel::{self, ForeignToplevelManagerState};
@@ -7052,85 +7052,6 @@ impl Niri {
             .context("error saving screenshot")
     }
 
-    pub fn screenshot_window(
-        &self,
-        renderer: &mut GlesRenderer,
-        output: &Output,
-        mapped: &Mapped,
-        capture: niri_config::WindowCapture,
-    ) -> anyhow::Result<Option<ScreenshotWrite>> {
-        let niri_config::WindowCapture {
-            write_to_disk,
-            show_pointer,
-            send_notification,
-            path,
-            ..
-        } = capture;
-        let target = RenderTarget::ScreenCapture;
-        if target.should_hide(mapped.rules().block_out_from) {
-            // We won't have any elements to render. Saving a fully transparent picture is odd.
-            bail!("window is hidden from screen capture");
-        }
-
-        let _span = tracy_client::span!("Niri::screenshot_window");
-
-        let scale = Scale::from(output.current_scale().fractional_scale());
-        let alpha =
-            if mapped.sizing_mode().is_fullscreen() || mapped.is_ignoring_opacity_window_rule() {
-                1.
-            } else {
-                mapped.rules().opacity.unwrap_or(1.).clamp(0., 1.)
-            };
-
-        let mut elements: Vec<WindowScreenshotRenderElement<GlesRenderer>> = Vec::new();
-
-        // Add pointer if requested and it's over this window.
-        if show_pointer {
-            if let Some((_, win_pos)) = self.pointer_pos_for_window_cast(mapped) {
-                // Pointer elements are at output-local physical coords.
-                // Relocate by -win_pos to make them window-relative.
-                let pos = win_pos.to_physical_precise_round(scale).upscale(-1);
-                self.render_pointer(renderer, output, &mut |elem| {
-                    let elem = RelocateRenderElement::from_element(elem, pos, Relocate::Relative);
-                    elements.push(elem.into());
-                });
-            }
-        }
-        let pointer_count = elements.len();
-
-        let ctx = RenderCtx {
-            renderer,
-            target,
-            xray: None,
-        };
-        mapped.render(
-            ctx,
-            mapped.window.geometry().loc.to_f64(),
-            scale,
-            alpha,
-            XrayPos::default(),
-            &mut |elem| elements.push(elem.into()),
-        );
-
-        // The pointer is not included in encompassing_geo because we don't want it to expand the
-        // screenshot size.
-        let geo = encompassing_geo(scale, elements.iter().skip(pointer_count));
-        let elements = elements.iter().rev().map(|elem| {
-            RelocateRenderElement::from_element(elem, geo.loc.upscale(-1), Relocate::Relative)
-        });
-        let pixels = render_to_vec(
-            renderer,
-            geo.size,
-            scale,
-            Transform::Normal,
-            Fourcc::Abgr8888,
-            elements,
-        )?;
-
-        self.save_screenshot(geo.size, pixels, write_to_disk, send_notification, path)
-            .context("error saving screenshot")
-    }
-
     fn save_screenshot(
         &self,
         size: Size<i32, Physical>,
@@ -8190,13 +8111,6 @@ niri_render_elements! {
 niri_render_elements! {
     WindowCaptureRenderElement<R> => {
         Window = WindowCastRenderElements<R>,
-        Pointer = RelocateRenderElement<PointerRenderElements<R>>,
-    }
-}
-
-niri_render_elements! {
-    WindowScreenshotRenderElement<R> => {
-        Layout = LayoutElementRenderElement<R>,
         Pointer = RelocateRenderElement<PointerRenderElements<R>>,
     }
 }
