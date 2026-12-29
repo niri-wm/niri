@@ -223,8 +223,6 @@ impl<W: LayoutElement> Workspace<W> {
             .unwrap_or_default();
         if original_outputs.is_empty() {
             original_outputs.push(OutputId::new(&output));
-        } else {
-            Self::normalize_original_outputs(&mut original_outputs, &output);
         }
 
         let layout_config = config.as_mut().and_then(|c| c.layout.take().map(|x| x.0));
@@ -521,30 +519,12 @@ impl<W: LayoutElement> Workspace<W> {
         if let Some(output) = &self.output {
             if self.original_outputs.is_empty() {
                 self.original_outputs.push(OutputId::new(output));
-            } else {
-                // Normalize original outputs: possibly replace connectors with make/model/serial.
-                Self::normalize_original_outputs(&mut self.original_outputs, output);
             }
 
             self.update_output_size();
 
             for win in self.windows() {
                 self.enter_output_for_window(win);
-            }
-        }
-    }
-
-    fn normalize_original_outputs(outputs: &mut Vec<OutputId>, output: &Output) {
-        for id in &mut *outputs {
-            if id.matches(output) {
-                *id = OutputId::new(output);
-            }
-        }
-
-        // Connector and make/model/serial candidates may resolve to the same output.
-        for idx in (0..outputs.len()).rev() {
-            if outputs[..idx].contains(&outputs[idx]) {
-                outputs.remove(idx);
             }
         }
     }
