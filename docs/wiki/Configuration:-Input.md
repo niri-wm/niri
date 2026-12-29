@@ -148,6 +148,8 @@ input {
 >     }
 > }
 > ```
+>
+> <sup>Since: 26.12</sup> The .xkb file is now live-reloaded.
 
 > [!NOTE]
 >

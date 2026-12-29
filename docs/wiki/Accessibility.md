@@ -26,6 +26,8 @@ https://github.com/user-attachments/assets/afceba6f-79f1-47ec-b859-a0fcb7f8eae3
 Make sure [Xwayland](./Xwayland.md) works, then run `orca`.
 The default config binds <kbd>Super</kbd><kbd>Alt</kbd><kbd>S</kbd> to toggle Orca, which is the standard key binding.
 
+<sup>Since: 26.12</sup> We also implement the `org.freedesktop.a11y.PointerLocator` D-Bus interface that lets screen readers query the mouse pointer position relative to a window.
+
 <sup>Since: 26.12</sup> The `focus-panel-next` and `focus-panel-previous` actions will switch focus between layer-shell panels.
 The chain includes panels that accept on-demand keyboard focus, and cycles back to windows at the end.
 These actions are bound to <kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Tab</kbd> and <kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>Shift</kbd><kbd>Tab</kbd> by default, though if your niri config is older, you may need to add the binds manually:

@@ -93,6 +93,9 @@ For example, on US QWERTY, `Mod+Shift+At` will have priority over `Mod+Shift+2` 
 So to bind <kbd>&lt;</kbd> on US QWERTY you could use only `Mod+Shift+Comma` (since <kbd>,</kbd> is the unshifted version of that key).
 This is no longer the case: you can spell out either version of the key.
 
+<sup>Since: 26.12</sup> You can now omit the `XF86` prefix and write `AudioMute` instead of `XF86AudioMute` if you prefer.
+The `XF86` prefix will be added automatically if the original key name is not found.
+
 ### Modifier Bindings
 
 Specific left or right modifier keys like `Alt_L` or `Alt_R` can be used as triggers, but not as modifiers:
