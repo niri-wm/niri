@@ -3513,6 +3513,34 @@ fn interactive_move_from_workspace_with_layout_config() {
 }
 
 #[test]
+fn interactive_move_during_output_scale_change() {
+    let ops = [
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::InteractiveMoveBegin {
+            window: 1,
+            output_idx: 1,
+            px: 0.,
+            py: 0.,
+        },
+        Op::InteractiveMoveUpdate {
+            window: 1,
+            dx: 2000.,
+            dy: 0.,
+            output_idx: 1,
+            px: 2000.,
+            py: 0.,
+        },
+        // Pick a scale where the default 16 px gap needs rounding.
+        Op::SetOutputScale { id: 1, scale: 1.1 },
+    ];
+
+    check_ops(ops);
+}
+
+#[test]
 fn set_width_fixed_negative() {
     let ops = [
         Op::AddOutput(3),

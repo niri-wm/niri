@@ -1502,6 +1502,24 @@ impl<W: LayoutElement> Layout<W> {
     pub fn update_output_size(&mut self, output: &Output) {
         let _span = tracy_client::span!("Layout::update_output_size");
 
+        if let Some(InteractiveMoveState::Moving(move_)) = &mut self.interactive_move {
+            if move_.output == *output {
+                let scale = move_.output.current_scale();
+                move_
+                    .tile
+                    .window()
+                    .set_preferred_scale_transform(scale, move_.output.current_transform());
+
+                let view_size = output_size(&move_.output);
+                let scale = scale.fractional_scale();
+                let options = Options::clone(&self.options)
+                    .with_merged_layout(move_.output_config.as_ref())
+                    .with_merged_layout(move_.workspace_config.as_ref().map(|(_, c)| c))
+                    .adjusted_for_scale(scale);
+                move_.tile.update_config(view_size, scale, Rc::new(options));
+            }
+        }
+
         let Some(mon) = self.monitor_for_output_mut(output) else {
             error!("monitor missing in update_output_size()");
             return;
