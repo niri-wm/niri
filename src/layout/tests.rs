@@ -3262,6 +3262,52 @@ fn move_window_to_empty_workspace_above_first() {
     check_ops_with_options(options, ops);
 }
 
+// Builds workspaces [[1], [2], [3], []], closes window 2 while its workspace is active, then
+// switches away from it.
+fn set_up_for_empty_nontrailing_workspace() -> Vec<Op> {
+    vec![
+        Op::AddOutput(1),
+        Op::AddWindow {
+            params: TestWindowParams::new(1),
+        },
+        Op::FocusWorkspaceDown,
+        Op::AddWindow {
+            params: TestWindowParams::new(2),
+        },
+        Op::FocusWorkspaceDown,
+        Op::AddWindow {
+            params: TestWindowParams::new(3),
+        },
+        Op::FocusWorkspaceUp,
+        Op::CloseWindow(2),
+        Op::FocusWorkspaceUp,
+        Op::CompleteAnimations,
+    ]
+}
+
+#[test]
+fn empty_nontrailing_workspace_is_deleted_by_default() {
+    let layout = check_ops(set_up_for_empty_nontrailing_workspace());
+
+    let mon = layout.active_monitor_ref().unwrap();
+    assert_eq!(ws_window_ids(mon), [vec![1], vec![3], vec![]]);
+}
+
+#[test]
+fn keep_empty_nontrailing_workspaces() {
+    let options = Options {
+        layout: niri_config::Layout {
+            keep_empty_nontrailing_workspaces: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let layout = check_ops_with_options(options, set_up_for_empty_nontrailing_workspace());
+
+    let mon = layout.active_monitor_ref().unwrap();
+    assert_eq!(ws_window_ids(mon), [vec![1], vec![], vec![3], vec![]]);
+}
+
 #[test]
 fn move_window_to_different_output() {
     let ops = [
