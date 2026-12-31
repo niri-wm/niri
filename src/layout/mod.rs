@@ -3207,6 +3207,27 @@ impl<W: LayoutElement> Layout<W> {
         workspace.toggle_full_width();
     }
 
+    pub fn set_full_width(&mut self, id: Option<&W::Id>, full_width: bool) {
+        if let Some(InteractiveMoveState::Moving(move_)) = &self.interactive_move {
+            if let Some(id) = id {
+                if move_.tile.window().id() == id {
+                    return;
+                }
+            }
+        }
+
+        if let Some(id) = id {
+            for ws in self.workspaces_mut() {
+                if ws.has_window(id) {
+                    ws.set_full_width(Some(id), full_width);
+                    return;
+                }
+            }
+        } else if let Some(workspace) = self.active_workspace_mut() {
+            workspace.set_full_width(None, full_width);
+        }
+    }
+
     pub fn set_column_width(&mut self, change: SizeChange) {
         let Some(workspace) = self.active_workspace_mut() else {
             return;

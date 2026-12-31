@@ -1276,6 +1276,36 @@ impl State {
                     self.niri.queue_redraw_all();
                 }
             }
+            Action::SetColumnMaximized => {
+                if self.niri.layout.focus().is_some() {
+                    self.niri.layout.set_full_width(None, true);
+                    // FIXME: granular
+                    self.niri.queue_redraw_all();
+                }
+            }
+            Action::SetColumnMaximizedById(id) => {
+                let id = MappedId::specific(id);
+                if let Some(window) = self.niri.find_window_by_id(id) {
+                    self.niri.layout.set_full_width(Some(&window), true);
+                    // FIXME: granular
+                    self.niri.queue_redraw_all();
+                }
+            }
+            Action::UnsetColumnMaximized => {
+                if self.niri.layout.focus().is_some() {
+                    self.niri.layout.set_full_width(None, false);
+                    // FIXME: granular
+                    self.niri.queue_redraw_all();
+                }
+            }
+            Action::UnsetColumnMaximizedById(id) => {
+                let id = MappedId::specific(id);
+                if let Some(window) = self.niri.find_window_by_id(id) {
+                    self.niri.layout.set_full_width(Some(&window), false);
+                    // FIXME: granular
+                    self.niri.queue_redraw_all();
+                }
+            }
             Action::FocusWindow(id) => {
                 let id = MappedId::specific(id);
                 if let Some(window) = self.niri.find_window_by_id(id) {

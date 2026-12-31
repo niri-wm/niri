@@ -2710,6 +2710,24 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         cancel_resize_for_column(&mut self.interactive_resize, col);
     }
 
+    pub fn set_full_width(&mut self, window: Option<&W::Id>, full_width: bool) {
+        if self.columns.is_empty() {
+            return;
+        }
+
+        let col = if let Some(window) = window {
+            let Some(col) = self.columns.iter_mut().find(|col| col.contains(window)) else {
+                return;
+            };
+            col
+        } else {
+            &mut self.columns[self.active_column_idx]
+        };
+
+        col.set_full_width(full_width);
+        cancel_resize_for_column(&mut self.interactive_resize, col);
+    }
+
     pub fn set_window_width(&mut self, window: Option<&W::Id>, change: SizeChange) {
         if self.columns.is_empty() {
             return;
@@ -5048,6 +5066,12 @@ impl<W: LayoutElement> Column<W> {
             self.is_full_width = !self.is_full_width;
         }
 
+        self.update_tile_sizes(true);
+    }
+
+    fn set_full_width(&mut self, full_width: bool) {
+        self.is_pending_maximized = false;
+        self.is_full_width = full_width;
         self.update_tile_sizes(true);
     }
 
