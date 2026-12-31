@@ -3,14 +3,9 @@
 Niri has dynamic workspaces that can move between monitors.
 
 Each monitor contains an independent set of workspaces arranged vertically.
-You can switch between workspaces on a monitor with `focus-workspace-down` and `focus-workspace-up`.
 Empty workspaces "in the middle" automatically disappear when you switch away from them.
-
 There's always one empty workspace at the end (at the bottom) of every monitor.
 When you open a window on this empty workspace, a new empty workspace will immediately appear further below it.
-
-You can move workspaces up and down on the monitor with `move-workspace-up/down`.
-The way to put a window on a new workspace "in the middle" is to put it on the last (empty) workspace, then move the workspace up to where you need.
 
 Here's a visual representation that shows two monitors and their workspaces.
 The left monitor has three workspaces (two with windows, plus one empty), and the right monitor has two workspaces (one with windows, plus one empty).
@@ -20,7 +15,12 @@ The left monitor has three workspaces (two with windows, plus one empty), and th
     <img alt="Two monitors. First with three workspaces, second with two workspaces." src="./img/workspaces-light.png">
 </picture>
 
-You can move a workspace to a different monitor using binds like `move-workspace-to-monitor-left/right/up/down` and `move-workspace-to-monitor-next/previous`.
+You can switch between workspaces on a monitor with `focus-workspace-down` and `focus-workspace-up`.
+
+You can move workspaces up and down on the monitor with `move-workspace-up/down`.
+You can also insert a new workspace "in the middle" by moving an existing window with `move-window/column-to-new-workspace-below/above`.
+
+You can move a workspace to a different monitor with `move-workspace-to-monitor-left/right/up/down` and `move-workspace-to-monitor-next/previous`.
 
 When you disconnect a monitor, its workspaces will automatically move to a different monitor.
 But, they will also "remember" their original monitor, so when you reconnect it, the workspaces will automatically move back to it.
