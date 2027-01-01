@@ -1014,7 +1014,7 @@ impl LayoutElement for Mapped {
             guard.current().min_size
         });
 
-        self.rules.apply_min_size(min_size)
+        self.rules.apply_min_size(min_size, true)
     }
 
     fn max_size(&self) -> Size<i32, Logical> {
@@ -1023,7 +1023,7 @@ impl LayoutElement for Mapped {
             guard.current().max_size
         });
 
-        self.rules.apply_max_size(max_size)
+        self.rules.apply_max_size(max_size, true)
     }
 
     fn is_wl_surface(&self, wl_surface: &WlSurface) -> bool {
