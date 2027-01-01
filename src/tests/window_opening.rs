@@ -66,6 +66,37 @@ fn simple() {
 }
 
 #[test]
+fn minimize_request_sends_configure_before_and_after_mapping() {
+    let mut f = Fixture::new();
+    f.add_output(1, (1920, 1080));
+
+    let id = f.add_client();
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.commit();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    let initial = window.format_recent_configures();
+    window.set_minimized();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    assert_eq!(window.format_recent_configures(), initial);
+    window.attach_new_buffer();
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    let mapped = window.format_recent_configures();
+    window.set_minimized();
+    f.double_roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    assert_eq!(window.format_recent_configures(), mapped);
+}
+
+#[test]
 #[should_panic(expected = "Protocol error 3 on object xdg_surface")]
 fn dont_ack_initial_configure() {
     let mut f = Fixture::new();
