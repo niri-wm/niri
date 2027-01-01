@@ -1212,6 +1212,7 @@ mod tests {
                     map-to-output "eDP-1"
                     map-to-focused-output
                     map-to-focused-window
+                    relative-mode
                     calibration-matrix 1.0 2.0 3.0 \
                                        4.0 5.0 6.0
                 }
@@ -1623,6 +1624,7 @@ mod tests {
                     ),
                     map_to_focused_output: true,
                     map_to_focused_window: true,
+                    relative_mode: true,
                     left_handed: false,
                 },
                 touch: Touch {
