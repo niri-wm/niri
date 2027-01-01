@@ -103,6 +103,7 @@ input {
     }
 
     // disable-power-key-handling
+    // disable-vt-handling
     // warp-mouse-to-focus
     // focus-follows-mouse max-scroll-amount="0%"
     // workspace-auto-back-and-forth
@@ -341,6 +342,17 @@ input {
     disable-power-key-handling
 }
 ```
+
+#### `disable-vt-handling`
+
+By default, niri handles VT switch (Ctrl+Alt+F?) switching to the selected virtual terminal. In some cases you want to disable the default keybinds.
+
+```kdl
+input {
+    disable-vt-handling
+}
+```
+Note that if you have SysRq enabled, you can reset input and use the Ctrl+Alt+VT shortcut, even if niri is disabled/frozen.
 
 #### `warp-mouse-to-focus`
 

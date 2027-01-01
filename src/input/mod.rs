@@ -763,6 +763,7 @@ impl State {
                         modifiers,
                     );
 
+                    let config = this.niri.config.borrow();
                     should_intercept_key(
                         &mut this.niri.suppressed_keys,
                         &mut this.niri.pending_release_binds,
@@ -774,7 +775,8 @@ impl State {
                         raw,
                         pressed,
                         modifiers,
-                        this.niri.config.borrow().input.disable_power_key_handling,
+                        config.input.disable_power_key_handling,
+                        config.input.disable_vt_handling,
                         is_inhibiting_shortcuts,
                         is_locked,
                         is_in_screenshot,
@@ -5365,6 +5367,7 @@ fn should_intercept_key<'a>(
     pressed: bool,
     mods: Modifiers,
     disable_power_key_handling: bool,
+    disable_vt_handling: bool,
     is_inhibiting_shortcuts: bool,
     is_locked: bool,
     is_in_screenshot: bool,
@@ -5382,6 +5385,7 @@ fn should_intercept_key<'a>(
         raw,
         mods,
         disable_power_key_handling,
+        disable_vt_handling,
     );
     // If we don't have a bind, forward the key.
     let Some(bind) = bind else {
@@ -5435,6 +5439,7 @@ fn find_bind<'a, I: Iterator<Item = &'a Bind> + Clone>(
     raw: &[Keysym],
     mods: Modifiers,
     disable_power_key_handling: bool,
+    disable_vt_handling: bool,
 ) -> Option<Bind> {
     let _span = tracy_client::span!("find_bind");
 
@@ -5443,7 +5448,7 @@ fn find_bind<'a, I: Iterator<Item = &'a Bind> + Clone>(
     // Handle hardcoded binds.
     #[allow(non_upper_case_globals)] // wat
     let hardcoded_action = match modified.map_or(KEY_NoSymbol, Keysym::raw) {
-        modified @ KEY_XF86Switch_VT_1..=KEY_XF86Switch_VT_12 => {
+        modified @ KEY_XF86Switch_VT_1..=KEY_XF86Switch_VT_12 if !disable_vt_handling => {
             let vt = (modified - KEY_XF86Switch_VT_1 + 1) as u8;
             Some(Action::ChangeVt(vt))
         }
@@ -6310,6 +6315,7 @@ pub fn has_bind_shadowing_xx_hotkey(
             &[],
             key.modifiers,
             config.input.disable_power_key_handling,
+            config.input.disable_vt_handling,
         )
         .is_some(),
         trigger => binds.any(|bind| bind_matches_trigger(bind, trigger, mod_key, key.modifiers)),
@@ -6324,6 +6330,7 @@ mod tests {
     const CLOSE_KEY_CODE: Keycode = Keycode::new(CLOSE_KEYSYM.raw());
     struct TestState {
         disable_power_key_handling: bool,
+        disable_vt_handling: bool,
         is_inhibiting: bool,
         is_locked: bool,
         is_in_screenshot: bool,
@@ -6335,6 +6342,7 @@ mod tests {
     fn create_test_state() -> TestState {
         TestState {
             disable_power_key_handling: false,
+            disable_vt_handling: false,
             is_inhibiting: false,
             is_locked: false,
             is_in_screenshot: false,
@@ -6405,6 +6413,7 @@ mod tests {
             pressed,
             mods,
             state.disable_power_key_handling,
+            state.disable_vt_handling,
             state.is_inhibiting,
             state.is_locked,
             state.is_in_screenshot,
