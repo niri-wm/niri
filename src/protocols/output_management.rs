@@ -262,8 +262,10 @@ impl OutputManagementManagerState {
             self.serial += 1;
             for data in self.clients.values() {
                 data.manager.done(self.serial);
-                for conf in data.confs.keys() {
-                    conf.cancelled();
+                for (conf, state) in data.confs.iter() {
+                    if matches!(state, OutputConfigurationState::Ongoing(_)) {
+                        conf.cancelled();
+                    }
                 }
             }
         }
