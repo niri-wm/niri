@@ -1,0 +1,37 @@
+xkb_keymap {
+    xkb_keycodes {
+        minimum = 8;
+        maximum = 255;
+        <LFSH> = 50;
+        <LCTL> = 37;
+        <LWIN> = 133;
+        <FK23> = 201;
+    };
+
+    xkb_types {
+        type "ONE_LEVEL" {
+            modifiers = None;
+            map[None] = Level1;
+        };
+        type "SHIFT_SUPER" {
+            modifiers = Shift+Mod4;
+            map[Shift+Mod4] = Level2;
+        };
+    };
+
+    xkb_compatibility {
+        interpret Any+AnyOf(all) {
+            action = SetMods(modifiers=modMapMods);
+        };
+    };
+
+    xkb_symbols {
+        key <LFSH> { [ Shift_L ] };
+        key <LCTL> { [ Control_L ] };
+        key <LWIN> { [ Super_L ] };
+        key <FK23> { type = "SHIFT_SUPER", [ XF86TouchpadOff, XF86Assistant ] };
+        modifier_map Shift { <LFSH> };
+        modifier_map Control { <LCTL> };
+        modifier_map Mod4 { <LWIN> };
+    };
+};
