@@ -20,6 +20,7 @@ use super::workspace::{
 use super::{compute_overview_zoom, ActivateWindow, HitType, LayoutElement, Options};
 use crate::animation::{Animation, Clock};
 use crate::input::swipe_tracker::SwipeTracker;
+use crate::layout::scrolling::WindowHeight;
 use crate::layout::RenderLayer;
 use crate::niri_render_elements;
 use crate::render_helpers::renderer::NiriRenderer;
@@ -553,6 +554,7 @@ impl<W: LayoutElement> Monitor<W> {
             activate,
             true,
             width,
+            WindowHeight::auto_1(),
             is_full_width,
             is_floating,
             None,
@@ -596,6 +598,7 @@ impl<W: LayoutElement> Monitor<W> {
         // FIXME: Refactor ActivateWindow enum to make this better.
         allow_to_activate_workspace: bool,
         width: ColumnWidth,
+        height: WindowHeight,
         is_full_width: bool,
         is_floating: bool,
         anim: Option<niri_config::Animation>,
@@ -609,6 +612,7 @@ impl<W: LayoutElement> Monitor<W> {
             target,
             activate,
             width,
+            height,
             is_full_width,
             is_floating,
             anim,
@@ -892,6 +896,7 @@ impl<W: LayoutElement> Monitor<W> {
             },
             true,
             removed.width,
+            removed.height,
             removed.is_full_width,
             removed.is_floating,
             Some(config),

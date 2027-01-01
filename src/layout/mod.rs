@@ -57,7 +57,7 @@ use self::monitor::{Monitor, WorkspaceSwitch};
 use self::workspace::{OutputId, Workspace};
 use crate::animation::{Animation, Clock};
 use crate::input::swipe_tracker::SwipeTracker;
-use crate::layout::scrolling::ScrollDirection;
+use crate::layout::scrolling::{ScrollDirection, WindowHeight};
 use crate::niri_render_elements;
 use crate::render_helpers::background_effect::BackgroundEffectElement;
 use crate::render_helpers::offscreen::OffscreenData;
@@ -433,6 +433,8 @@ struct InteractiveMoveData<W: LayoutElement> {
     pub(self) pointer_pos_within_output: Point<f64, Logical>,
     /// Window column width.
     pub(self) width: ColumnWidth,
+    /// Requested height of the window.
+    pub(self) height: WindowHeight,
     /// Whether the window column was full-width.
     pub(self) is_full_width: bool,
     /// Whether the window targets the floating layout.
@@ -499,6 +501,10 @@ pub struct RemovedTile<W: LayoutElement> {
     tile: Tile<W>,
     /// Width of the column the tile was in.
     width: ColumnWidth,
+    /// Requested height of the window.
+    ///
+    /// This is window height, not tile height, so it excludes tile decorations.
+    height: WindowHeight,
     /// Whether the column the tile was in was full-width.
     is_full_width: bool,
     /// Whether the tile was floating.
@@ -1133,6 +1139,7 @@ impl<W: LayoutElement> Layout<W> {
                     target,
                     activate,
                     scrolling_width,
+                    WindowHeight::auto_1(),
                     is_full_width,
                     is_floating,
                     None,
@@ -1182,6 +1189,7 @@ impl<W: LayoutElement> Layout<W> {
                         return Some(RemovedTile {
                             tile: move_.tile,
                             width: move_.width,
+                            height: move_.height,
                             is_full_width: move_.is_full_width,
                             is_floating: false,
                         });
@@ -3128,6 +3136,12 @@ impl<W: LayoutElement> Layout<W> {
                 .with_merged_layout(move_.output_config.as_ref())
                 .with_merged_layout(move_.workspace_config.as_ref().map(|(_, c)| c))
                 .adjusted_for_scale(scale);
+            if matches!(move_.height, WindowHeight::Preset(_))
+                && move_.tile.options.layout.preset_window_heights
+                    != options.layout.preset_window_heights
+            {
+                move_.height = WindowHeight::auto_1();
+            }
             move_.tile.update_config(view_size, scale, Rc::new(options));
         }
 
@@ -3528,6 +3542,7 @@ impl<W: LayoutElement> Layout<W> {
                 activate,
                 true,
                 removed.width,
+                removed.height,
                 removed.is_full_width,
                 removed.is_floating,
                 None,
@@ -4154,6 +4169,7 @@ impl<W: LayoutElement> Layout<W> {
                 let RemovedTile {
                     mut tile,
                     width,
+                    mut height,
                     is_full_width,
                     is_floating,
                 } = self.remove_window(window, Transaction::new()).unwrap();
@@ -4172,6 +4188,12 @@ impl<W: LayoutElement> Layout<W> {
                     .with_merged_layout(output_config.as_ref())
                     .with_merged_layout(workspace_config.as_ref().map(|(_, c)| c))
                     .adjusted_for_scale(scale);
+                if matches!(height, WindowHeight::Preset(_))
+                    && tile.options.layout.preset_window_heights
+                        != options.layout.preset_window_heights
+                {
+                    height = WindowHeight::auto_1();
+                }
                 tile.update_config(view_size, scale, Rc::new(options));
 
                 if is_floating {
@@ -4195,6 +4217,7 @@ impl<W: LayoutElement> Layout<W> {
                     output,
                     pointer_pos_within_output,
                     width,
+                    height,
                     is_full_width,
                     is_floating,
                     pointer_ratio_within_window,
@@ -4257,6 +4280,13 @@ impl<W: LayoutElement> Layout<W> {
                         .with_merged_layout(move_.output_config.as_ref())
                         .with_merged_layout(move_.workspace_config.as_ref().map(|(_, c)| c))
                         .adjusted_for_scale(scale);
+
+                    if matches!(move_.height, WindowHeight::Preset(_))
+                        && move_.tile.options.layout.preset_window_heights
+                            != options.layout.preset_window_heights
+                    {
+                        move_.height = WindowHeight::auto_1();
+                    }
                     move_.tile.update_config(view_size, scale, Rc::new(options));
                 }
 
@@ -4419,6 +4449,7 @@ impl<W: LayoutElement> Layout<W> {
                             ActivateWindow::Yes,
                             allow_to_activate_workspace,
                             move_.width,
+                            move_.height,
                             move_.is_full_width,
                             false,
                             None,
@@ -4474,6 +4505,7 @@ impl<W: LayoutElement> Layout<W> {
                             ActivateWindow::Yes,
                             allow_to_activate_workspace,
                             move_.width,
+                            move_.height,
                             move_.is_full_width,
                             true,
                             None,
@@ -4516,6 +4548,7 @@ impl<W: LayoutElement> Layout<W> {
                     WorkspaceAddWindowTarget::Auto,
                     ActivateWindow::Yes,
                     move_.width,
+                    move_.height,
                     move_.is_full_width,
                     move_.is_floating,
                     None,

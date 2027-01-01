@@ -906,6 +906,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         tile: Tile<W>,
         activate: bool,
         width: ColumnWidth,
+        height: WindowHeight,
         is_full_width: bool,
         anim: Option<niri_config::Animation>,
     ) {
@@ -916,6 +917,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             self.parent_area,
             self.scale,
             width,
+            height,
             is_full_width,
         );
 
@@ -935,7 +937,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         let tile_idx = tile_idx.unwrap_or(target_column.tiles.len());
         let mut prev_active_tile_idx = target_column.active_tile_idx;
 
-        target_column.add_tile_at(tile_idx, tile);
+        target_column.add_tile_at(tile_idx, tile, WindowHeight::auto_1());
         self.data[col_idx].update(target_column);
 
         if tile_idx <= prev_active_tile_idx {
@@ -983,6 +985,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         tile: Tile<W>,
         activate: bool,
         width: ColumnWidth,
+        height: WindowHeight,
         is_full_width: bool,
         anim: Option<niri_config::Animation>,
     ) {
@@ -993,7 +996,15 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             .unwrap();
         let col_idx = right_of_idx + 1;
 
-        self.add_tile(Some(col_idx), tile, activate, width, is_full_width, anim);
+        self.add_tile(
+            Some(col_idx),
+            tile,
+            activate,
+            width,
+            height,
+            is_full_width,
+            anim,
+        );
     }
 
     pub fn add_column(
@@ -1084,6 +1095,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return RemovedTile {
                 tile: column.tiles.remove(tile_idx),
                 width: column.width,
+                height: column.data[tile_idx].height,
                 is_full_width: column.is_full_width,
                 is_floating: false,
             };
@@ -1136,6 +1148,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         let tile = RemovedTile {
             tile,
             width: column.width,
+            height: WindowHeight::auto_1(),
             is_full_width: column.is_full_width,
             is_floating: false,
         };
@@ -1894,6 +1907,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 removed.tile,
                 source_tile_was_active,
                 removed.width,
+                removed.height,
                 removed.is_full_width,
                 Some(self.options.animations.window_movement.0),
             );
@@ -1988,6 +2002,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                 removed.tile,
                 source_tile_was_active,
                 removed.width,
+                removed.height,
                 removed.is_full_width,
                 Some(self.options.animations.window_movement.0),
             );
@@ -2061,6 +2076,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             removed.tile,
             false,
             removed.width,
+            removed.height,
             removed.is_full_width,
             Some(self.options.animations.window_movement.0),
         );
@@ -2164,6 +2180,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
                     target_tile,
                     true,
                     source_removed.width,
+                    WindowHeight::auto_1(),
                     source_removed.is_full_width,
                     None,
                 )
@@ -4009,7 +4026,7 @@ impl From<PresetSize> for ColumnWidth {
 }
 
 impl WindowHeight {
-    const fn auto_1() -> Self {
+    pub(super) const fn auto_1() -> Self {
         Self::Auto { weight: 1. }
     }
 }
@@ -4022,6 +4039,7 @@ impl<W: LayoutElement> Column<W> {
         parent_area: Rectangle<f64, Logical>,
         scale: f64,
         width: ColumnWidth,
+        height: WindowHeight,
         is_full_width: bool,
     ) -> Self {
         let options = tile.options.clone();
@@ -4072,7 +4090,7 @@ impl<W: LayoutElement> Column<W> {
 
         let pending_sizing_mode = tile.window().pending_sizing_mode();
 
-        rv.add_tile_at(0, tile);
+        rv.add_tile_at(0, tile, height);
 
         match pending_sizing_mode {
             SizingMode::Normal => (),
@@ -4121,7 +4139,12 @@ impl<W: LayoutElement> Column<W> {
         }
 
         // If preset heights changed, make our heights non-preset.
-        if self.options.layout.preset_window_heights != options.layout.preset_window_heights {
+        if self.options.layout.preset_window_heights != options.layout.preset_window_heights
+            && self
+                .data
+                .iter()
+                .any(|data| matches!(data.height, WindowHeight::Preset(_)))
+        {
             self.convert_heights_to_auto();
             update_sizes = true;
         }
@@ -4472,7 +4495,7 @@ impl<W: LayoutElement> Column<W> {
         self.activate_idx(idx);
     }
 
-    fn add_tile_at(&mut self, idx: usize, mut tile: Tile<W>) {
+    fn add_tile_at(&mut self, idx: usize, mut tile: Tile<W>, height: WindowHeight) {
         tile.update_config(self.view_size, self.scale, self.options.clone());
 
         // Inserting a tile pushes down all tiles below it, but also in always-centering mode it
@@ -4485,8 +4508,7 @@ impl<W: LayoutElement> Column<W> {
             self.is_pending_maximized = false;
         }
 
-        self.data
-            .insert(idx, TileData::new(&tile, WindowHeight::auto_1()));
+        self.data.insert(idx, TileData::new(&tile, height));
         self.tiles.insert(idx, tile);
         self.update_tile_sizes(true);
 
