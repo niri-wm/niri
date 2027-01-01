@@ -700,6 +700,12 @@ window-rule {
 }
 ```
 
+If you want to make the focused window semitransparent, for example for background blur in a terminal, use the terminal's own opacity setting rather than niri's.
+The terminal's own setting can keep text and colored cells fully opaque for better legibility.
+Similarly, for GTK apps, prefer to set background transparency via GTK theme CSS.
+
+![Alacritty with nvim comparison: Alacritty's own opacity at the top, and niri's on the bottom.](./img/opacity-comparison.jpg)
+
 #### `variable-refresh-rate`
 
 <sup>Since: 0.1.9</sup>
