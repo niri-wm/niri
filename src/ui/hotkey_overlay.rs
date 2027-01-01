@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::iter::zip;
 use std::rc::Rc;
 
-use niri_config::{Action, Bind, Config, Key, ModKey, Modifiers, Trigger};
+use niri_config::{Action, Bind, Config, Key, ModKey, Modifiers, OutputReference, Trigger};
 use pangocairo::cairo::{self, ImageSurface};
 use pangocairo::pango::{AttrColor, AttrInt, AttrList, AttrString, FontDescription, Weight};
 use smithay::backend::renderer::element::Kind;
@@ -247,20 +247,20 @@ fn collect_actions(config: &Config) -> Vec<&Action> {
     let action_focus_workspace_down = find_bound_action(
         binds,
         &[
-            &Action::FocusWorkspaceDown(false),
-            &Action::FocusWorkspaceDown(true),
+            &Action::FocusWorkspaceDown(false, OutputReference::Active),
+            &Action::FocusWorkspaceDown(true, OutputReference::Active),
         ],
     )
-    .unwrap_or(&Action::FocusWorkspaceDown(false));
+    .unwrap_or(&Action::FocusWorkspaceDown(false, OutputReference::Active));
 
     let action_focus_workspace_up = find_bound_action(
         binds,
         &[
-            &Action::FocusWorkspaceUp(false),
-            &Action::FocusWorkspaceUp(true),
+            &Action::FocusWorkspaceUp(false, OutputReference::Active),
+            &Action::FocusWorkspaceUp(true, OutputReference::Active),
         ],
     )
-    .unwrap_or(&Action::FocusWorkspaceUp(false));
+    .unwrap_or(&Action::FocusWorkspaceUp(false, OutputReference::Active));
 
     actions.extend(&[
         &Action::CloseWindow,
@@ -522,8 +522,8 @@ fn action_name(action: &Action) -> String {
         Action::FocusColumnRight => String::from("Focus Column to the Right"),
         Action::MoveColumnLeft(_) => String::from("Move Column Left"),
         Action::MoveColumnRight(_) => String::from("Move Column Right"),
-        Action::FocusWorkspaceDown(_) => String::from("Switch Workspace Down"),
-        Action::FocusWorkspaceUp(_) => String::from("Switch Workspace Up"),
+        Action::FocusWorkspaceDown(_, _) => String::from("Switch Workspace Down"),
+        Action::FocusWorkspaceUp(_, _) => String::from("Switch Workspace Up"),
         Action::MoveColumnToWorkspaceDown(_) => String::from("Move Column to Workspace Down"),
         Action::MoveColumnToWorkspaceUp(_) => String::from("Move Column to Workspace Up"),
         Action::MoveWindowToWorkspaceDown(_) => String::from("Move Window to Workspace Down"),
