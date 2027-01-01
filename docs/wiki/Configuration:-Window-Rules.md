@@ -647,7 +647,7 @@ Values:
 The default behavior, when this rule is unset, picks between focusing and marking the window urgent based on the serial that the application provides when creating the activation token.
 Requests with a valid serial focus the target window, and requests without a serial mark it urgent.
 
-Requests with a set, but invalid, serial, are always ignored, which you can change with the [`honor-xdg-activation-with-invalid-serial`](https://niri-wm.github.io/niri/Configuration%3A-Debug-Options.html#honor-xdg-activation-with-invalid-serial) debug flag.
+Requests with a set, but invalid, serial, are always ignored, which you can change with the [`honor-xdg-activation-with-invalid-serial`](./Configuration:-Debug-Options.md#honor-xdg-activation-with-invalid-serial) debug flag.
 
 This is useful for apps that steal focus on incoming messages or when opening popup windows like Picture-in-Picture.
 
