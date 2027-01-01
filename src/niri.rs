@@ -7162,6 +7162,9 @@ impl Niri {
             })
             .unwrap();
 
+        let send_notification =
+            send_notification && !self.config.borrow().screenshot_notification_disable;
+
         // Prepare to send screenshot completion event back to main thread.
         let (event_tx, event_rx) = calloop::channel::sync_channel::<Option<String>>(1);
         self.event_loop
