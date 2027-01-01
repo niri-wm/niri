@@ -1,8 +1,5 @@
 use std::time::Duration;
 
-use keyframe::functions::{EaseOutCubic, EaseOutQuad};
-use keyframe::EasingFunction;
-
 mod bezier;
 use bezier::CubicBezier;
 
@@ -343,8 +340,11 @@ impl Curve {
     pub fn y(self, x: f64) -> f64 {
         match self {
             Curve::Linear => x,
-            Curve::EaseOutQuad => EaseOutQuad.y(x),
-            Curve::EaseOutCubic => EaseOutCubic.y(x),
+            Curve::EaseOutQuad => x * (2. - x),
+            Curve::EaseOutCubic => {
+                let x_minus_one = x - 1.;
+                1. + x_minus_one * x_minus_one * x_minus_one
+            }
             Curve::EaseOutExpo => 1. - 2f64.powf(-10. * x),
             Curve::CubicBezier(b) => b.y(x),
         }
