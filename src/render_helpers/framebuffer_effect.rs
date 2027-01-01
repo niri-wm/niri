@@ -15,7 +15,7 @@ use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Logical, Physical, Rectangle, Scale, Transform};
 
 use crate::backend::tty::{TtyFrame, TtyRenderer, TtyRendererError};
-use crate::render_helpers::background_effect::RenderParams;
+use crate::render_helpers::background_effect::{with_bound_alpha_mask, AlphaMask, RenderParams};
 use crate::render_helpers::blur::{Blur, BlurOptions};
 use crate::render_helpers::renderer::AsGlesFrame as _;
 use crate::render_helpers::shaders::{mat3_uniform, Shaders};
@@ -39,6 +39,7 @@ pub struct FramebufferEffectElement {
     blur_options: Option<BlurOptions>,
     noise: f32,
     saturation: f32,
+    alpha_mask: Option<AlphaMask>,
 }
 
 #[derive(Debug)]
@@ -69,6 +70,7 @@ impl FramebufferEffect {
         blur_options: Option<BlurOptions>,
         noise: f32,
         saturation: f32,
+        alpha_mask: Option<AlphaMask>,
     ) -> FramebufferEffectElement {
         let (clip_geo, corner_radius) = params
             .clip
@@ -90,6 +92,7 @@ impl FramebufferEffect {
             blur_options,
             noise,
             saturation,
+            alpha_mask,
         }
     }
 }
@@ -99,7 +102,7 @@ impl FramebufferEffectElement {
         &self,
         crop: Rectangle<f64, Logical>,
         transform: Transform,
-    ) -> [Uniform<'static>; 7] {
+    ) -> [Uniform<'static>; 13] {
         let offset = crop.loc - (self.clip_geo.loc - self.geometry.loc);
         let offset = Vec2::new(offset.x as f32, offset.y as f32);
         let crop_size = Vec2::new(crop.size.w as f32, crop.size.h as f32);
@@ -117,6 +120,29 @@ impl FramebufferEffectElement {
 
         let clip_geo_size = (self.clip_geo.size.w as f32, self.clip_geo.size.h as f32);
 
+        let (input_to_surface, uv_bounds, texel_size, alpha_mask_enabled, alpha_threshold) =
+            match &self.alpha_mask {
+                Some(mask) if mask.surface_geo.size.w > 0. && mask.surface_geo.size.h > 0. => {
+                    let surface_offset = crop.loc - (mask.surface_geo.loc - self.geometry.loc);
+                    let surface_offset =
+                        Vec2::new(surface_offset.x as f32, surface_offset.y as f32);
+                    let surface_size = Vec2::new(
+                        mask.surface_geo.size.w as f32,
+                        mask.surface_geo.size.h as f32,
+                    );
+                    let crop_to_surface = Mat3::from_scale(crop_size / surface_size)
+                        * Mat3::from_translation(surface_offset / crop_size);
+                    (
+                        mask.surface_to_tex * crop_to_surface * transform_mat,
+                        mask.uv_bounds,
+                        mask.texel_size,
+                        1i32,
+                        mask.threshold,
+                    )
+                }
+                _ => (Mat3::IDENTITY, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0], 0i32, 0.0),
+            };
+
         [
             Uniform::new("niri_scale", self.scale),
             Uniform::new("geo_size", clip_geo_size),
@@ -125,6 +151,12 @@ impl FramebufferEffectElement {
             Uniform::new("noise", self.noise),
             Uniform::new("saturation", self.saturation),
             Uniform::new("bg_color", [0f32, 0., 0., 0.]),
+            mat3_uniform("input_to_surface", input_to_surface),
+            Uniform::new("surface_uv_bounds", uv_bounds),
+            Uniform::new("surface_texel_size", texel_size),
+            Uniform::new("alpha_mask_enabled", alpha_mask_enabled),
+            Uniform::new("alpha_threshold", alpha_threshold),
+            Uniform::new("surface_tex", 1i32),
         ]
     }
 }
@@ -404,18 +436,26 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
             .then(|| self.compute_uniforms(crop, frame.transformation()));
         let uniforms = uniforms.as_ref().map_or(&[][..], |x| &x[..]);
 
-        frame.render_texture_from_to(
-            texture,
-            Rectangle::from_size(texture.size().to_f64()),
-            clamped_dst,
-            damage,
-            &[],
-            // The intermediate texture has the same transform as the frame.
-            frame.transformation().invert(),
-            1.,
-            program.as_ref(),
-            uniforms,
-        )
+        let surface_tex = self
+            .alpha_mask
+            .as_ref()
+            .filter(|_| program.is_some())
+            .map(|mask| &mask.surface_tex);
+
+        with_bound_alpha_mask(frame, surface_tex, |frame| {
+            frame.render_texture_from_to(
+                texture,
+                Rectangle::from_size(texture.size().to_f64()),
+                clamped_dst,
+                damage,
+                &[],
+                // The intermediate texture has the same transform as the frame.
+                frame.transformation().invert(),
+                1.,
+                program.as_ref(),
+                uniforms,
+            )
+        })
     }
 }
 

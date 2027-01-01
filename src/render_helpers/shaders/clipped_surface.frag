@@ -5,6 +5,7 @@
 #if defined(EXTERNAL)
 #extension GL_OES_EGL_image_external : require
 #endif
+#extension GL_OES_standard_derivatives : enable
 
 precision highp float;
 #if defined(EXTERNAL)
