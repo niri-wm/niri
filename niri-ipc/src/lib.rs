@@ -414,6 +414,30 @@ pub enum Action {
         #[cfg_attr(feature = "clap", arg(long))]
         id: Option<u64>,
     },
+    /// Maximize a column.
+    #[cfg_attr(
+        feature = "clap",
+        clap(about = "Maximize the column of the focused window")
+    )]
+    SetColumnMaximized {
+        /// Maximize the column containing the specified window Id.
+        ///
+        /// If `None`, uses the focused window.
+        #[cfg_attr(feature = "clap", arg(long))]
+        id: Option<u64>,
+    },
+    /// Unmaximize a column.
+    #[cfg_attr(
+        feature = "clap",
+        clap(about = "Unmaximize the column of the focused window")
+    )]
+    UnsetColumnMaximized {
+        /// Unmaximize the column containing the specified window Id.
+        ///
+        /// If `None`, uses the focused window.
+        #[cfg_attr(feature = "clap", arg(long))]
+        id: Option<u64>,
+    },
     /// Focus a window by id.
     FocusWindow {
         /// Id of the window to focus.

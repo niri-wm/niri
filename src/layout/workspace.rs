@@ -1210,6 +1210,16 @@ impl<W: LayoutElement> Workspace<W> {
         self.scrolling.toggle_full_width();
     }
 
+    pub fn set_full_width(&mut self, window: Option<&W::Id>, full_width: bool) {
+        if window.is_none() && self.floating_is_active.get() {
+            // Leave this unimplemented for now. For good UX, this probably needs moving the tile
+            // to be against the left edge of the working area while it is full-width.
+            return;
+        }
+
+        self.scrolling.set_full_width(window, full_width);
+    }
+
     pub fn set_column_width(&mut self, change: SizeChange) {
         if self.floating_is_active.get() {
             self.floating.set_window_width(None, change, true);
