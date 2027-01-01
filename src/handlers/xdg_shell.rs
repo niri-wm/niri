@@ -924,6 +924,7 @@ impl XdgShellHandler for State {
         let was_active = active_window == Some(&window);
 
         self.niri.window_mru_ui.remove_window(id);
+        self.queue_window_redraw(surface.wl_surface(), output);
         self.niri.layout.remove_window(&window, transaction.clone());
 
         let surface = surface.wl_surface();
@@ -944,17 +945,10 @@ impl XdgShellHandler for State {
         if was_active {
             self.maybe_warp_cursor_to_focus();
         }
-
-        if let Some(output) = output {
-            self.niri.queue_redraw(&output);
-            self.niri.queue_redraw_mru_output();
-        }
     }
 
     fn popup_destroyed(&mut self, surface: PopupSurface) {
-        if let Some(output) = self.output_for_popup(&PopupKind::Xdg(surface)) {
-            self.niri.queue_redraw(&output.clone());
-        }
+        self.queue_popup_redraw(&PopupKind::Xdg(surface));
     }
 
     fn app_id_changed(&mut self, toplevel: ToplevelSurface) {
@@ -1294,6 +1288,16 @@ impl State {
         self.niri.output_for_root(&root)
     }
 
+    pub(super) fn queue_popup_redraw(&mut self, popup: &PopupKind) {
+        let Ok(root) = find_popup_root_surface(popup) else {
+            return;
+        };
+        if let Some(output) = self.niri.output_for_root(&root).cloned() {
+            self.niri.queue_redraw(&output);
+        }
+        self.niri.queue_redraw_for_drag(&root);
+    }
+
     pub fn unconstrain_popup(&self, popup: &PopupKind) {
         let _span = tracy_client::span!("Niri::unconstrain_popup");
 
@@ -1486,10 +1490,7 @@ impl State {
                 let output = output.cloned();
                 let window = mapped.window.clone();
                 self.niri.layout.update_window(&window, None);
-
-                if let Some(output) = output {
-                    self.niri.queue_redraw(&output);
-                }
+                self.queue_window_redraw(toplevel.wl_surface(), output);
             }
         }
     }

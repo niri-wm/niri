@@ -2,7 +2,8 @@ use client::ClientId;
 use insta::assert_snapshot;
 use niri_config::Config;
 use niri_ipc::SizeChange;
-use smithay::utils::Point;
+use smithay::output::Output;
+use smithay::utils::{Logical, Point};
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::*;
@@ -1363,4 +1364,165 @@ fn repeated_size_request() {
         f.client(id).window(&surface).format_recent_configures(),
         @""
     );
+}
+
+fn drag_floating_window(f: &mut Fixture, output: &Output, pointer: Point<f64, Logical>) {
+    f.niri_complete_animations();
+    assert_eq!(f.niri().output_under(pointer).unwrap().0, output);
+    let layout = &mut f.niri().layout;
+    let window = layout.windows().next().unwrap().1.window.clone();
+    let start = layout
+        .monitor_for_output(output)
+        .unwrap()
+        .active_window_visual_rectangle()
+        .unwrap()
+        .loc
+        + Point::from((50., 50.));
+    assert!(layout.interactive_move_begin(window.clone(), output, start));
+    assert!(layout.interactive_move_update(&window, pointer - start, output.clone(), pointer));
+    f.niri_complete_animations();
+}
+
+#[test]
+fn floating_drag_keeps_geometry_on_outputs_with_different_scales() {
+    use smithay::backend::renderer::element::{Element as _, Id};
+    use smithay::utils::{Rectangle, Scale};
+
+    use crate::render_helpers::{RenderCtx, RenderTarget};
+
+    let config = Config::parse_mem(
+        r#"
+        output "headless-1" { position x=0 y=0; }
+        output "headless-2" { position x=1920 y=0; scale 1.5; }
+        "#,
+    )
+    .unwrap();
+    let (mut f, _, _) = set_up_with_config(config);
+    let left = f.niri_output(1);
+    let right = f.niri_output(2);
+    f.niri().layout.toggle_window_floating(None);
+    let window = f.niri().layout.windows().next().unwrap().1.window.clone();
+    let id = Id::from_wayland_resource(window.toplevel().unwrap().wl_surface());
+    drag_floating_window(&mut f, &left, Point::from((1890., 220.)));
+
+    let state = f.niri_state();
+    let layout = &mut state.niri.layout;
+    let backend = state.backend.headless();
+    backend.add_renderer().unwrap();
+    backend
+        .with_primary_renderer(|renderer| {
+            for (output, scale, expected) in [
+                (
+                    &left,
+                    1.0,
+                    Rectangle::new((1840, 170).into(), (100, 100).into()),
+                ),
+                (
+                    &right,
+                    1.5,
+                    Rectangle::new((-120, 255).into(), (150, 150).into()),
+                ),
+            ] {
+                layout.update_render_elements(Some(output));
+                let mut rect = None;
+                layout.render_interactive_move_for_output(
+                    RenderCtx {
+                        renderer,
+                        target: RenderTarget::Output,
+                        xray: None,
+                    },
+                    output,
+                    &mut |elem| {
+                        if elem.id() == &id {
+                            rect = Some(elem.geometry(Scale::from(scale)));
+                        }
+                    },
+                );
+                assert_eq!(rect, Some(expected));
+            }
+        })
+        .unwrap();
+}
+
+#[test]
+fn floating_drag_survives_removal_of_its_output() {
+    for remove_last in [false, true] {
+        let (mut f, client, surface) = set_up();
+        let left = f.niri_output(1);
+        let right = f.niri_output(2);
+        f.niri().layout.toggle_window_floating(None);
+        drag_floating_window(&mut f, &left, (1890., 220.).into());
+        if remove_last {
+            f.niri().remove_output(&right);
+            assert!(f.niri().layout.interactive_move_is_moving());
+        }
+
+        f.niri().remove_output(&left);
+        let window = f.client(client).window(&surface);
+        window.attach_new_buffer();
+        window.ack_last_and_commit();
+        f.double_roundtrip(client);
+
+        let layout = &f.niri().layout;
+        assert!(!layout.interactive_move_is_moving());
+        assert_eq!(layout.windows().count(), 1);
+        let owner = layout.windows().next().unwrap().0;
+        assert_eq!(
+            owner.map(|mon| mon.output()),
+            (!remove_last).then_some(&right)
+        );
+
+        if remove_last {
+            f.add_output(3, (1280, 720));
+            f.double_roundtrip(client);
+            assert_eq!(f.niri().layout.windows().count(), 1);
+            assert!(f.niri().layout.windows().next().unwrap().0.is_some());
+        }
+    }
+}
+
+#[test]
+fn floating_drag_redraws_rule_changes_without_a_surface_commit() {
+    use crate::layout::LayoutElement as _;
+
+    for deferred in [false, true] {
+        let config = Config::parse_mem(
+            r#"
+            window-rule {
+                match title="dim"
+                match is-focused=false
+                opacity 0.5
+            }
+            "#,
+        )
+        .unwrap();
+        let (mut f, client, surface) = set_up_with_config(config);
+        let left = f.niri_output(1);
+        let right = f.niri_output(2);
+        f.niri().layout.toggle_window_floating(None);
+        drag_floating_window(&mut f, &left, (1890., 220.).into());
+        f.niri().queue_redraw_all();
+        f.double_roundtrip(client);
+
+        let before = f.niri().output_state[&right].frame_callback_sequence;
+        assert_eq!(
+            f.niri().layout.windows().next().unwrap().1.rules().opacity,
+            None
+        );
+        if deferred {
+            f.niri()
+                .layout
+                .with_windows_mut(|win, _| win.set_is_focused(false));
+            f.niri().refresh_window_rules();
+        } else {
+            f.client(client).window(&surface).set_title("dim");
+        }
+        f.double_roundtrip(client);
+        let mapped = f.niri().layout.windows().next().unwrap().1;
+        assert_eq!(mapped.rules().opacity, Some(0.5));
+        assert!(
+            f.niri().output_state[&right].frame_callback_sequence > before,
+            "deferred: {deferred}"
+        );
+    }
 }
