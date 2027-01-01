@@ -30,10 +30,12 @@ use smithay::backend::egl::context::ContextPriority;
 use smithay::backend::egl::{EGLDevice, EGLDisplay};
 use smithay::backend::input::InputTime;
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::element::RenderElementStates;
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::multigpu::gbm::GbmGlesBackend;
 use smithay::backend::renderer::multigpu::{GpuManager, MultiFrame, MultiRenderer};
-use smithay::backend::renderer::{DebugFlags, ImportDma, ImportEgl, RendererSuper};
+use smithay::backend::renderer::{Bind, DebugFlags, ImportDma, ImportEgl, RendererSuper, Texture as _};
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{self, UdevBackend, UdevEvent};
@@ -52,7 +54,7 @@ use smithay::reexports::input::Libinput;
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::reexports::wayland_protocols;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{DeviceFd, Transform};
+use smithay::utils::{DeviceFd, Size, Transform};
 use smithay::wayland::dmabuf::{DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal};
 use smithay::wayland::drm_lease::{
     DrmLease, DrmLeaseBuilder, DrmLeaseRequest, DrmLeaseState, LeaseRejected,
@@ -68,7 +70,7 @@ use crate::frame_clock::FrameClock;
 use crate::niri::{Niri, RedrawState, State};
 use crate::render_helpers::debug::draw_damage;
 use crate::render_helpers::renderer::AsGlesRenderer;
-use crate::render_helpers::{resources, shaders, RenderCtx, RenderTarget};
+use crate::render_helpers::{create_texture, resources, shaders, RenderCtx, RenderTarget};
 use crate::utils::{get_monotonic_time, is_laptop_panel, logical_output, PanelOrientation};
 
 // When copying from rendering Nvidia dGPU to target iGPU,
@@ -102,6 +104,7 @@ pub struct Tty {
     // Whether the debug tinting is enabled.
     debug_tint: bool,
     ipc_outputs: Arc<Mutex<IpcOutputMap>>,
+    virtual_outputs: HashMap<String, VirtualOutput>,
 }
 
 pub type TtyRenderer<'render> = MultiRenderer<
@@ -128,6 +131,16 @@ type GbmDrmCompositor = DrmCompositor<
     (OutputPresentationFeedback, Duration),
     DeviceFd,
 >;
+
+struct VirtualOutput {
+    id: OutputId,
+    output: Output,
+    size: Size<i32, smithay::utils::Physical>,
+    refresh_mhz: i32,
+    refresh_interval: Duration,
+    offscreen: GlesTexture,
+    damage_tracker: OutputDamageTracker,
+}
 
 pub struct OutputDevice {
     token: RegistrationToken,
@@ -531,6 +544,7 @@ impl Tty {
             update_output_config_on_resume: false,
             debug_tint: false,
             ipc_outputs: Arc::new(Mutex::new(HashMap::new())),
+            virtual_outputs: HashMap::new(),
         })
     }
 
@@ -1869,6 +1883,204 @@ impl Tty {
             .map(|_| self.primary_render_node)
     }
 
+    pub fn add_virtual_output(
+        &mut self,
+        niri: &mut Niri,
+        width: u16,
+        height: u16,
+        refresh_hz: u32,
+    ) -> anyhow::Result<String> {
+        ensure!((64..=16384).contains(&width), "width out of range");
+        ensure!((64..=16384).contains(&height), "height out of range");
+        ensure!((15..=1000).contains(&refresh_hz), "refresh rate out of range (15-1000 Hz)");
+
+        let mut index = 1usize;
+        let connector = loop {
+            let candidate = format!("Virtual-{index}");
+            let taken = self.virtual_outputs.contains_key(&candidate)
+                || niri.global_space.outputs().any(|o| o.name() == candidate)
+                || self.ipc_outputs.lock().unwrap().values().any(|o| o.name == candidate);
+            if !taken {
+                break candidate;
+            }
+            index += 1;
+        };
+
+        let refresh_mhz = (refresh_hz * 1000) as i32;
+        let refresh_interval = Duration::from_nanos(1_000_000_000_000u64 / refresh_mhz as u64);
+        let mode = Mode {
+            size: Size::from((i32::from(width), i32::from(height))),
+            refresh: refresh_mhz,
+        };
+
+        let output = Output::new(
+            connector.clone(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: smithay::output::Subpixel::Unknown,
+                make: "niri".to_string(),
+                model: "Virtual".to_string(),
+                serial_number: connector.clone(),
+            },
+        );
+        output.change_current_state(Some(mode), None, None, None);
+        output.set_preferred(mode);
+        output.user_data().insert_if_missing(|| OutputName {
+            connector: connector.clone(),
+            make: Some("niri".to_string()),
+            model: Some("Virtual".to_string()),
+            serial: Some(connector.clone()),
+        });
+
+        niri.add_output(output.clone(), Some(refresh_interval), false);
+        niri.layout.focus_output(&output);
+
+        let offscreen = {
+            let mut renderer = self
+                .gpu_manager
+                .single_renderer(&self.primary_render_node)
+                .context("error getting primary renderer for virtual output")?;
+            create_texture(renderer.as_gles_renderer(), mode.size, Fourcc::Argb8888)
+                .context("error creating virtual output buffer")?
+        };
+
+        self.virtual_outputs.insert(
+            connector.clone(),
+            VirtualOutput {
+                id: OutputId::next(),
+                output: output.clone(),
+                size: mode.size,
+                refresh_mhz,
+                refresh_interval,
+                offscreen,
+                damage_tracker: OutputDamageTracker::from_output(&output),
+            },
+        );
+
+        self.refresh_ipc_outputs(niri);
+        niri.ipc_outputs_changed = true;
+        niri.queue_redraw(&output);
+        Ok(connector)
+    }
+
+    pub fn remove_virtual_output(&mut self, niri: &mut Niri, name: &str) -> bool {
+        let Some(virtual_output) = self.virtual_outputs.get(name) else {
+            return false;
+        };
+        let output = virtual_output.output.clone();
+        self.virtual_outputs.remove(name);
+        niri.remove_output(&output);
+        self.refresh_ipc_outputs(niri);
+        niri.ipc_outputs_changed = true;
+        true
+    }
+
+    fn render_virtual_output(
+        &mut self,
+        niri: &mut Niri,
+        output: &Output,
+        _target_presentation_time: Duration,
+    ) -> RenderResult {
+        if !self.session.is_active() {
+            return RenderResult::Skipped;
+        }
+
+        let name = output.name();
+        let virtual_outputs = &mut self.virtual_outputs;
+        let gpu_manager = &mut self.gpu_manager;
+        let primary_render_node = self.primary_render_node;
+
+        let Some(virtual_output) = virtual_outputs.get_mut(&name) else {
+            return RenderResult::Skipped;
+        };
+
+        let mut renderer = match gpu_manager.single_renderer(&primary_render_node) {
+            Ok(renderer) => renderer,
+            Err(err) => {
+                warn!("error getting renderer for virtual output: {err:?}");
+                return RenderResult::Skipped;
+            }
+        };
+        let renderer = renderer.as_gles_renderer();
+
+        let ctx = RenderCtx {
+            renderer: &mut *renderer,
+            target: RenderTarget::Output,
+            xray: None,
+        };
+        let elements = niri.render_to_vec(ctx, output, true);
+
+        let size = virtual_output.size;
+        if virtual_output.offscreen.size()
+            != size.to_logical(1).to_buffer(1, Transform::Normal)
+        {
+            match create_texture(renderer, size, Fourcc::Argb8888) {
+                Ok(texture) => virtual_output.offscreen = texture,
+                Err(err) => {
+                    warn!("error resizing virtual output buffer: {err:?}");
+                    return RenderResult::Skipped;
+                }
+            }
+        }
+
+        let render_res = {
+            let mut target = match renderer.bind(&mut virtual_output.offscreen) {
+                Ok(target) => target,
+                Err(err) => {
+                    warn!("error binding virtual output buffer: {err:?}");
+                    return RenderResult::Skipped;
+                }
+            };
+            virtual_output.damage_tracker.render_output_with_states(
+                renderer,
+                &mut target,
+                0,
+                &elements,
+                [0.; 4],
+                RenderElementStates::default(),
+            )
+        };
+
+        let res = match render_res {
+            Ok(res) => res,
+            Err(err) => {
+                warn!("error rendering virtual output: {err}");
+                return RenderResult::Skipped;
+            }
+        };
+
+        niri.update_primary_scanout_output(output, &res.states);
+
+        let now = get_monotonic_time();
+        let next_presentation_time = {
+            let output_state = niri.output_state.get_mut(output).unwrap();
+            output_state.frame_clock.presented(now);
+            if res.damage.is_some() {
+                output_state.frame_callback_sequence =
+                    output_state.frame_callback_sequence.wrapping_add(1);
+            }
+            output_state.frame_clock.next_presentation_time()
+        };
+
+        if res.damage.is_some() {
+            let mut presentation_feedbacks = niri.take_presentation_feedbacks(output, &res.states);
+            presentation_feedbacks.presented::<_, smithay::utils::Monotonic>(
+                now,
+                Refresh::Fixed(virtual_output.refresh_interval),
+                0,
+                wp_presentation_feedback::Kind::Vsync,
+            );
+        }
+
+        niri.queue_estimated_vblank_timer(output.clone(), next_presentation_time);
+
+        if res.damage.is_some() {
+            RenderResult::Submitted
+        } else {
+            RenderResult::NoDamage
+        }
+    }
+
     pub fn render(
         &mut self,
         niri: &mut Niri,
@@ -1876,6 +2088,10 @@ impl Tty {
         target_presentation_time: Duration,
     ) -> RenderResult {
         let span = tracy_client::span!("Tty::render");
+
+        if self.virtual_outputs.contains_key(&output.name()) {
+            return self.render_virtual_output(niri, output, target_presentation_time);
+        }
 
         let mut rv = RenderResult::Skipped;
 
@@ -2264,6 +2480,36 @@ impl Tty {
             }
         }
 
+        for virtual_output in self.virtual_outputs.values() {
+            let logical = niri
+                .global_space
+                .outputs()
+                .find(|output| output.name() == virtual_output.output.name())
+                .map(logical_output);
+            ipc_outputs.insert(
+                virtual_output.id,
+                niri_ipc::Output {
+                    name: virtual_output.output.name(),
+                    make: "niri".to_string(),
+                    model: "Virtual".to_string(),
+                    serial: None,
+                    physical_size: None,
+                    max_bpc: None,
+                    modes: vec![niri_ipc::Mode {
+                        width: virtual_output.size.w as u16,
+                        height: virtual_output.size.h as u16,
+                        refresh_rate: virtual_output.refresh_mhz as u32,
+                        is_preferred: true,
+                    }],
+                    current_mode: Some(0),
+                    is_custom_mode: true,
+                    vrr_supported: false,
+                    vrr_enabled: false,
+                    logical,
+                },
+            );
+        }
+
         let mut guard = self.ipc_outputs.lock().unwrap();
         *guard = ipc_outputs;
         niri.ipc_outputs_changed = true;
@@ -2311,6 +2557,9 @@ impl Tty {
 
     pub fn set_output_on_demand_vrr(&mut self, niri: &mut Niri, output: &Output, enable_vrr: bool) {
         let _span = tracy_client::span!("Tty::set_output_on_demand_vrr");
+        if self.virtual_outputs.contains_key(&output.name()) {
+            return;
+        }
 
         let output_state = niri.output_state.get_mut(output).unwrap();
         output_state.on_demand_vrr_enabled = enable_vrr;
@@ -2659,6 +2908,76 @@ impl Tty {
         }
 
         self.refresh_ipc_outputs(niri);
+        if !self.virtual_outputs.is_empty() {
+            let names: Vec<String> = self.virtual_outputs.keys().cloned().collect();
+            let mut changed = false;
+            for name in names {
+                let name_filter = OutputName { connector: name.clone(), make: None, model: None, serial: None };
+                let Some(config) = self.config.borrow().outputs.find(&name_filter).cloned() else {
+                    continue;
+                };
+                let Some(target_mode) = config.mode else {
+                    continue;
+                };
+                let width = i32::from(target_mode.mode.width);
+                let height = i32::from(target_mode.mode.height);
+                let refresh_hz = target_mode.mode.refresh.unwrap_or(60.0);
+                if !(15.0..=1000.0).contains(&refresh_hz) || width < 64 || height < 64 {
+                    continue;
+                }
+                let refresh_mhz = (refresh_hz * 1000.).round() as i32;
+
+                let needs_update = self
+                    .virtual_outputs
+                    .get(&name)
+                    .is_some_and(|v| v.size.w != width || v.size.h != height || v.refresh_mhz != refresh_mhz);
+                if !needs_update {
+                    continue;
+                }
+
+                let refresh_interval = Duration::from_nanos(1_000_000_000_000u64 / refresh_mhz as u64);
+                let new_mode = Mode {
+                    size: Size::from((width, height)),
+                    refresh: refresh_mhz,
+                };
+
+                let Some(virtual_output) = self.virtual_outputs.get_mut(&name) else {
+                    continue;
+                };
+                virtual_output.size = new_mode.size;
+                virtual_output.refresh_mhz = refresh_mhz;
+                virtual_output.refresh_interval = refresh_interval;
+
+                let offscreen = {
+                    let Ok(mut renderer) = self.gpu_manager.single_renderer(&self.primary_render_node)
+                    else {
+                        continue;
+                    };
+                    create_texture(renderer.as_gles_renderer(), new_mode.size, Fourcc::Argb8888)
+                };
+                let Ok(offscreen) = offscreen else {
+                    warn!("failed to allocate buffer for virtual output {name} mode change");
+                    continue;
+                };
+                virtual_output.offscreen = offscreen;
+                virtual_output.damage_tracker = OutputDamageTracker::from_output(&virtual_output.output);
+
+                let output = virtual_output.output.clone();
+                output.change_current_state(Some(new_mode), None, None, None);
+                output.set_preferred(new_mode);
+
+                if let Some(output_state) = niri.output_state.get_mut(&output) {
+                    output_state.frame_clock = crate::frame_clock::FrameClock::new(Some(refresh_interval), false);
+                }
+                niri.output_resized(&output);
+                changed = true;
+            }
+
+            if changed {
+                self.refresh_ipc_outputs(niri);
+            }
+            niri.ipc_outputs_changed = true;
+        }
     }
 
     pub fn get_device_from_node(&mut self, node: DrmNode) -> Option<&mut OutputDevice> {

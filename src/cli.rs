@@ -101,6 +101,21 @@ pub enum Msg {
         #[command(subcommand)]
         action: OutputAction,
     },
+    /// Create a runtime virtual output.
+    CreateVirtualOutput {
+        /// Width in pixels.
+        width: u16,
+        /// Height in pixels.
+        height: u16,
+        /// Refresh rate in Hz.
+        #[arg(long, default_value_t = 60)]
+        refresh: u32,
+    },
+    /// Remove a runtime virtual output by name.
+    RemoveVirtualOutput {
+        /// Output name.
+        output: String,
+    },
     /// Start continuously receiving events from the compositor.
     EventStream,
     /// Print the version of the running niri instance.

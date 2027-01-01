@@ -49,6 +49,14 @@ pub fn handle_msg(mut msg: Msg, json: bool, print_request: bool) -> anyhow::Resu
         Msg::RequestError => Request::ReturnError,
         Msg::OverviewState => Request::OverviewState,
         Msg::Casts => Request::Casts,
+        Msg::CreateVirtualOutput { width, height, refresh } => Request::CreateVirtualOutput {
+            width: *width,
+            height: *height,
+            refresh: *refresh,
+        },
+        Msg::RemoveVirtualOutput { output } => Request::RemoveVirtualOutput {
+            output: output.clone(),
+        },
         Msg::RawRequest => {
             let mut buf = Vec::new();
             let mut stdin = std::io::stdin().lock();
@@ -333,7 +341,20 @@ pub fn handle_msg(mut msg: Msg, json: bool, print_request: bool) -> anyhow::Resu
                 println!("No color was picked.");
             }
         }
-        Msg::Action { .. } => {
+        Msg::CreateVirtualOutput { .. } => {
+            let Response::VirtualOutputCreated(name) = response else {
+                bail!("unexpected response: expected VirtualOutputCreated, got {response:?}");
+            };
+
+            if json {
+                let value = serde_json::to_string(&json!({ "name": name }))
+                    .context("error formatting response")?;
+                println!("{value}");
+            } else {
+                println!("{name}");
+            }
+        }
+        Msg::RemoveVirtualOutput { .. } | Msg::Action { .. } => {
             let Response::Handled = response else {
                 bail!("unexpected response: expected Handled, got {response:?}");
             };
