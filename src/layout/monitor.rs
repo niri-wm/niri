@@ -1874,6 +1874,9 @@ impl<W: LayoutElement> Monitor<W> {
         let center_idx = self.active_workspace_idx;
         let current_idx = self.workspace_render_idx();
 
+        let one_at_a_time =
+            is_touchpad || self.options.gestures.mouse_workspace_switch.one_at_a_time;
+
         let gesture = WorkspaceSwitchGesture {
             center_idx,
             start_idx: current_idx,
@@ -1881,7 +1884,7 @@ impl<W: LayoutElement> Monitor<W> {
             animation: None,
             tracker: SwipeTracker::new(),
             is_touchpad,
-            is_clamped: !self.overview_open,
+            is_clamped: one_at_a_time && !self.overview_open,
             dnd_last_event_time: None,
             dnd_nonzero_start_time: None,
         };

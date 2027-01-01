@@ -79,6 +79,14 @@ impl SpatialMovementGrab {
             .unwrap_or(self.new_location - self.last_location);
         self.last_location = self.new_location;
 
+        let ws_switch_speed = data
+            .niri
+            .config
+            .borrow()
+            .gestures
+            .mouse_workspace_switch
+            .speed;
+
         let layout = &mut data.niri.layout;
         let res = match self.gesture {
             GestureState::Recognizing => {
@@ -101,7 +109,11 @@ impl SpatialMovementGrab {
                     } else {
                         self.gesture = GestureState::WorkspaceSwitch;
                         layout.workspace_switch_gesture_begin(&self.output, false);
-                        layout.workspace_switch_gesture_update(-c.y, timestamp, false)
+                        layout.workspace_switch_gesture_update(
+                            -c.y * ws_switch_speed,
+                            timestamp,
+                            false,
+                        )
                     }
                 } else {
                     Some(None)
@@ -111,7 +123,7 @@ impl SpatialMovementGrab {
                 layout.view_offset_gesture_update(-delta.x, timestamp, false)
             }
             GestureState::WorkspaceSwitch => {
-                layout.workspace_switch_gesture_update(-delta.y, timestamp, false)
+                layout.workspace_switch_gesture_update(-delta.y * ws_switch_speed, timestamp, false)
             }
         };
 

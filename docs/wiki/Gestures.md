@@ -50,6 +50,9 @@ Move the view horizontally by holding <kbd>Mod</kbd> and the middle mouse button
 
 Switch workspaces by holding <kbd>Mod</kbd> and the middle mouse button (or the wheel) and dragging the mouse vertically.
 
+By default, each drag moves by at most one workspace.
+This limit and the speed are [configurable](./Configuration:-Gestures.md#mouse-workspace-switch).
+
 ### Touchpad
 
 #### Workspace Switch
