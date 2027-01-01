@@ -2,12 +2,188 @@ use std::fmt::{self, Write as _};
 
 use insta::assert_snapshot;
 use niri_config::Config;
+use niri_ipc::SizeChange;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
+use smithay::backend::allocator::Fourcc;
+use smithay::reexports::wayland_protocols::xdg::shell::client::xdg_toplevel;
+use smithay::utils::{Scale, Transform};
 
 use super::*;
 use crate::layout::LayoutElement as _;
+use crate::render_helpers::{render_to_vec, RenderCtx, RenderTarget};
 use crate::utils::spawning::store_and_increase_nofile_rlimit;
 use crate::utils::with_toplevel_role;
+
+#[test]
+fn egl_fractional_scale_full_width_column_fills_output() {
+    check_full_width_column_fills_output((1280, 720), 1.3, [984, 985]);
+}
+
+#[test]
+fn egl_high_fractional_scale_full_width_column_fills_output() {
+    check_full_width_column_fills_output((3840, 2160), 3.25, [1181, 1182]);
+}
+
+fn check_full_width_column_fills_output(size: (u16, u16), scale: f64, plausible_widths: [i32; 2]) {
+    let config = Config::parse_mem(&format!(
+        r#"
+        output "headless-1" {{ scale {scale}; }}
+        layout {{
+            gaps 0
+            focus-ring {{ off; }}
+            border {{ off; }}
+            shadow {{ off; }}
+        }}
+        "#,
+    ))
+    .unwrap();
+
+    let mut f = Fixture::with_config(config);
+    f.niri_state().backend.headless().add_renderer().unwrap();
+    f.add_output(1, size);
+    let output = f.niri_output(1);
+
+    let id = f.add_client();
+    let window = f.client(id).create_window();
+    let surface = window.surface.clone();
+    window.commit();
+    f.roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    let red = window
+        .spbm
+        .create_u32_rgba_buffer(u32::MAX, 0, 0, u32::MAX, &window.qh, ());
+    window.surface.attach(Some(&red), 0, 0);
+    let (width, height) = window.recent_configures().last().unwrap().size;
+    window.set_size(width.try_into().unwrap(), height.try_into().unwrap());
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+    let window = f.client(id).window(&surface);
+    let _ = window.recent_configures().count();
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    f.niri()
+        .layout
+        .set_column_width(SizeChange::SetProportion(100.));
+    f.double_roundtrip(id);
+
+    let window = f.client(id).window(&surface);
+    let (width, height) = window.recent_configures().last().unwrap().size;
+    assert!(
+        plausible_widths.contains(&width),
+        "unexpected configure: {width}×{height}"
+    );
+    window.set_size(width.try_into().unwrap(), height.try_into().unwrap());
+    window.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    let assert_edges_filled = |f: &mut Fixture, phase: &str, rows: &[(usize, [u8; 4])]| {
+        let state = f.niri_state();
+        state.niri.update_render_elements(Some(&output));
+        let pixels = state
+            .backend
+            .with_primary_renderer(|renderer| {
+                let ctx = RenderCtx {
+                    renderer,
+                    target: RenderTarget::Output,
+                    xray: None,
+                };
+                let elements = state.niri.render_to_vec(ctx, &output, false);
+                render_to_vec(
+                    renderer,
+                    output.current_mode().unwrap().size,
+                    Scale::from(output.current_scale().fractional_scale()),
+                    Transform::Normal,
+                    Fourcc::Abgr8888,
+                    elements.iter().rev(),
+                )
+                .unwrap()
+            })
+            .unwrap();
+
+        let pitch = usize::from(size.0) * 4;
+        for &(y, color) in rows {
+            let row = &pixels[y * pitch..(y + 1) * pitch];
+            assert_eq!(&row[..4], &color, "{phase} left edge at {y}");
+            assert_eq!(&row[pitch - 4..], &color, "{phase} right edge at {y}");
+        }
+    };
+
+    let output_height = usize::from(size.1);
+    let red = [255, 0, 0, 255];
+    f.niri_complete_animations();
+    assert_edges_filled(&mut f, "initial", &[(output_height / 2, red)]);
+
+    let other = f.client(id).create_window();
+    let other_surface = other.surface.clone();
+    other.commit();
+    f.roundtrip(id);
+
+    let other = f.client(id).window(&other_surface);
+    let green = other
+        .spbm
+        .create_u32_rgba_buffer(0, u32::MAX, 0, u32::MAX, &other.qh, ());
+    other.surface.attach(Some(&green), 0, 0);
+    let (width, height) = other.recent_configures().last().unwrap().size;
+    other.set_size(width.try_into().unwrap(), height.try_into().unwrap());
+    other.ack_last_and_commit();
+    f.double_roundtrip(id);
+
+    assert!(f
+        .client(id)
+        .window(&other_surface)
+        .configures_received
+        .last()
+        .unwrap()
+        .1
+        .states
+        .contains(&xdg_toplevel::State::Activated));
+    f.niri().layout.focus_left();
+    f.niri_complete_animations();
+
+    f.double_roundtrip(id);
+    let window = f.client(id).window(&surface);
+    assert!(window
+        .configures_received
+        .last()
+        .unwrap()
+        .1
+        .states
+        .contains(&xdg_toplevel::State::Activated));
+
+    assert_edges_filled(&mut f, "after focus", &[(output_height / 2, red)]);
+
+    let apply_sizes = |f: &mut Fixture| {
+        f.double_roundtrip(id);
+        for surface in [&surface, &other_surface] {
+            let window = f.client(id).window(surface);
+            let (width, height) = window.recent_configures().last().unwrap().size;
+            window.set_size(width.try_into().unwrap(), height.try_into().unwrap());
+            window.ack_last_and_commit();
+        }
+        f.double_roundtrip(id);
+        f.niri_complete_animations();
+    };
+
+    // Acknowledge the focus changes so the client can receive the next resize.
+    apply_sizes(&mut f);
+    f.niri().layout.consume_into_column();
+    apply_sizes(&mut f);
+    let green = [0, 255, 0, 255];
+    assert_edges_filled(
+        &mut f,
+        "stacked",
+        &[(output_height / 4, red), (output_height * 3 / 4, green)],
+    );
+
+    f.niri().layout.toggle_column_tabbed_display();
+    apply_sizes(&mut f);
+    assert_edges_filled(&mut f, "first tab", &[(output_height / 2, red)]);
+    f.niri().layout.focus_window_bottom();
+    f.niri_complete_animations();
+    assert_edges_filled(&mut f, "second tab", &[(output_height / 2, green)]);
+}
 
 #[test]
 fn simple_no_workspaces() {
