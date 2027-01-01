@@ -168,7 +168,7 @@ impl<'a> WindowRef<'a> {
         }
     }
 
-    pub fn is_floating(self) -> bool {
+    pub fn is_floating(self) -> Option<bool> {
         match self {
             // FIXME: This means you cannot set initial configure rules based on is-floating. I'm
             // not sure there's a good way to support it, since this matcher makes a cycle with the
@@ -178,8 +178,8 @@ impl<'a> WindowRef<'a> {
             // may want to set through an is-floating matcher? Like, if you're configuring a
             // specific window to open as floating, you can also set those properties in that same
             // window rule, rather than relying on a different is-floating rule.
-            WindowRef::Unmapped(_) => false,
-            WindowRef::Mapped(mapped) => mapped.is_floating(),
+            WindowRef::Unmapped(_) => None,
+            WindowRef::Mapped(mapped) => Some(mapped.is_floating()),
         }
     }
 
@@ -460,7 +460,7 @@ fn window_matches(window: WindowRef, role: &XdgToplevelSurfaceRoleAttributes, m:
     }
 
     if let Some(is_floating) = m.is_floating {
-        if window.is_floating() != is_floating {
+        if window.is_floating() != Some(is_floating) {
             return false;
         }
     }
