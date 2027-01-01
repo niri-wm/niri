@@ -1431,20 +1431,14 @@ impl Tty {
         // Filter out the CCS modifiers as they have increased bandwidth, causing some monitor
         // configurations to stop working.
         //
-        // For display only devices, restrict to linear buffers for best compatibility.
-        //
-        // The invalid modifier attempt below should make this unnecessary in some cases, but it
-        // would still be a bad idea to remove this until Smithay has some kind of full-device
-        // modesetting test that is able to "downgrade" existing connector modifiers to get enough
-        // bandwidth for a newly connected one.
-        let render_formats = render_formats
+        // For display only devices, prefer linear buffers for best compatibility, then fall back
+        // to explicit render modifiers that the plane also advertises (e.g. when the render GPU
+        // advertises LINEAR as import-only), and finally implicit modifiers. The DRM compositor
+        // tests allocation and modesetting for candidates.
+        let base_render_formats = render_formats
             .iter()
             .copied()
             .filter(|format| {
-                if device.render_node.is_none() {
-                    return format.modifier == Modifier::Linear;
-                }
-
                 let is_ccs = matches!(
                     format.modifier,
                     Modifier::I915_y_tiled_ccs
@@ -1458,13 +1452,42 @@ impl Tty {
                     | Modifier::Unrecognized(0x10000000000000a)
                     // I915_FORMAT_MOD_4_TILED_DG2_MC_CCS
                     | Modifier::Unrecognized(0x10000000000000b)
-                    // I915_FORMAT_MOD_4_TILED_DG2_RC_CCS_CC
+                    // I915_FORMAT_MOD_4_TILED_DG2_MC_CCS
                     | Modifier::Unrecognized(0x10000000000000c)
                 );
 
                 !is_ccs
             })
             .collect::<FormatSet>();
+
+        let mut format_candidates = Vec::new();
+        if device.render_node.is_none() {
+            format_candidates.push(
+                base_render_formats
+                    .iter()
+                    .copied()
+                    .filter(|format| format.modifier == Modifier::Linear)
+                    .collect::<FormatSet>(),
+            );
+        }
+        if device.render_node.is_none() {
+            format_candidates.push(
+                base_render_formats
+                    .iter()
+                    .copied()
+                    .filter(|format| format.modifier != Modifier::Invalid)
+                    .collect::<FormatSet>(),
+            );
+        } else {
+            format_candidates.push(base_render_formats);
+        }
+        format_candidates.push(
+            render_formats
+                .iter()
+                .copied()
+                .filter(|format| format.modifier == Modifier::Invalid)
+                .collect::<FormatSet>(),
+        );
 
         let color_formats = if self.config.borrow().debug.disable_10bit_output {
             &SUPPORTED_COLOR_FORMATS[..]
@@ -1474,50 +1497,43 @@ impl Tty {
         .iter()
         .copied();
 
-        // Create the compositor.
-        let res = DrmCompositor::new(
-            OutputModeSource::Auto(output.downgrade()),
-            surface,
-            None,
-            device.allocator.clone(),
-            GbmFramebufferExporter::new(device.gbm.clone(), device.render_node.into()),
-            color_formats.clone(),
-            // This is only used to pick a good internal format, so it can use the surface's render
-            // formats, even though we only ever render on the primary GPU.
-            render_formats.clone(),
-            device.drm.cursor_size(),
-            Some(device.gbm.clone()),
-        );
-
-        let mut compositor = match res {
-            Ok(x) => x,
-            Err(err) => {
-                warn!("error creating DRM compositor, will try with invalid modifier: {err:?}");
-
-                let render_formats = render_formats
-                    .iter()
-                    .copied()
-                    .filter(|format| format.modifier == Modifier::Invalid)
-                    .collect::<FormatSet>();
-
-                // DrmCompositor::new() consumed the surface...
-                let surface = device
+        let mut surface = Some(surface);
+        let mut compositor_opt = None;
+        let mut last_err = None;
+        for candidate_formats in format_candidates {
+            let s = match surface.take() {
+                Some(s) => s,
+                None => device
                     .drm
-                    .create_surface(crtc, mode, &[connector.handle()])?;
-
-                DrmCompositor::new(
-                    OutputModeSource::Auto(output.downgrade()),
-                    surface,
-                    None,
-                    device.allocator.clone(),
-                    GbmFramebufferExporter::new(device.gbm.clone(), device.render_node.into()),
-                    color_formats,
-                    render_formats,
-                    device.drm.cursor_size(),
-                    Some(device.gbm.clone()),
-                )
-                .context("error creating DRM compositor")?
+                    .create_surface(crtc, mode, &[connector.handle()])?,
+            };
+            match DrmCompositor::new(
+                OutputModeSource::Auto(output.downgrade()),
+                s,
+                None,
+                device.allocator.clone(),
+                GbmFramebufferExporter::new(device.gbm.clone(), device.render_node.into()),
+                color_formats.clone(),
+                // This is only used to pick a good internal format, so it can use the surface's render
+                // formats, even though we only ever render on the primary GPU.
+                candidate_formats,
+                device.drm.cursor_size(),
+                Some(device.gbm.clone()),
+            ) {
+                Ok(c) => {
+                    compositor_opt = Some(c);
+                    break;
+                }
+                Err(err) => {
+                    warn!("error creating DRM compositor with candidate formats: {err:?}");
+                    last_err = Some(err);
+                }
             }
+        }
+
+        let mut compositor = match compositor_opt {
+            Some(c) => c,
+            None => return Err(last_err.unwrap().into()),
         };
 
         if self.debug_tint {
