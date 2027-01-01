@@ -24,6 +24,7 @@ pub struct Input {
     pub tablet: Tablet,
     pub touch: Touch,
     pub disable_power_key_handling: bool,
+    pub wake_monitors: Option<WakeMonitors>,
     pub warp_mouse_to_focus: Option<WarpMouseToFocus>,
     pub focus_follows_mouse: Option<FocusFollowsMouse>,
     pub workspace_auto_back_and_forth: bool,
@@ -49,6 +50,8 @@ pub struct InputPart {
     pub touch: Option<Touch>,
     #[knuffel(child)]
     pub disable_power_key_handling: Option<Flag>,
+    #[knuffel(child)]
+    pub wake_monitors: Option<WakeMonitors>,
     #[knuffel(child)]
     pub warp_mouse_to_focus: Option<WarpMouseToFocus>,
     #[knuffel(child)]
@@ -84,6 +87,7 @@ impl MergeWith<InputPart> for Input {
             (self, part),
             warp_mouse_to_focus,
             focus_follows_mouse,
+            wake_monitors,
             mod_key,
             mod_key_nested,
         );
@@ -398,6 +402,49 @@ pub struct FocusFollowsMouse {
     pub outputs_only: Option<bool>,
     #[knuffel(property, str)]
     pub max_scroll_amount: Option<Percent>,
+}
+
+#[derive(knuffel::Decode, Debug, Default, PartialEq, Eq, Clone, Copy)]
+pub struct WakeMonitors {
+    #[knuffel(child)]
+    pub keyboard: bool,
+    #[knuffel(child)]
+    pub pointer_button: bool,
+    #[knuffel(child)]
+    pub pointer_move: bool,
+    #[knuffel(child)]
+    pub pointer_scroll: bool,
+    #[knuffel(child)]
+    pub gesture: bool,
+    #[knuffel(child)]
+    pub touch: bool,
+    #[knuffel(child)]
+    pub tablet: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeSource {
+    Keyboard,
+    PointerButton,
+    PointerMove,
+    PointerScroll,
+    Gesture,
+    Touch,
+    Tablet,
+}
+
+impl WakeMonitors {
+    pub fn allows(&self, source: WakeSource) -> bool {
+        match source {
+            WakeSource::Keyboard => self.keyboard,
+            WakeSource::PointerButton => self.pointer_button,
+            WakeSource::PointerMove => self.pointer_move,
+            WakeSource::PointerScroll => self.pointer_scroll,
+            WakeSource::Gesture => self.gesture,
+            WakeSource::Touch => self.touch,
+            WakeSource::Tablet => self.tablet,
+        }
+    }
 }
 
 #[derive(knuffel::Decode, Debug, PartialEq, Eq, Clone, Copy)]
