@@ -578,3 +578,10 @@ layout {
     fullscreen-backdrop-color "transparent"
 }
 ```
+
+> [!NOTE]
+> The application window itself needs to be semitransparent in fullscreen.
+> For example, you need to configure opacity in your terminal's config, rather than through niri's [`opacity`](./Configuration:-Window-Rules.md#opacity) window rule, because it switches off for fullscreen windows.
+>
+> Some applications [like foot](https://codeberg.org/dnkl/foot/issues/1422) may also turn themselves fully opaque in fullscreen, meaning you won't be able to see through them.
+> As a workaround, you can make them [maximized to edges](./Fullscreen-and-Maximize.md#windows-maximized-to-edges) instead.
