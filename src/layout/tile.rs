@@ -804,6 +804,47 @@ impl<W: LayoutElement> Tile<W> {
         loc
     }
 
+    pub(crate) fn render_shadow<R: NiriRenderer>(
+        &self,
+        renderer: &mut R,
+        location: Point<f64, Logical>,
+        is_active: bool,
+        draw_behind_window: bool,
+        push: &mut dyn FnMut(ShadowRenderElement),
+    ) {
+        let expanded_progress = self.expanded_progress();
+        // Invisible shadow geometry would still enlarge the screenshot.
+        if expanded_progress == 1. {
+            return;
+        }
+        let border_width = self.visual_border_width().unwrap_or(0.);
+        let radius = self
+            .window
+            .geometry_corner_radius()
+            .expanded_by(border_width as f32)
+            .scaled_by(1. - expanded_progress as f32);
+        // Capturing a window can override the shadow mask without changing the live tile.
+        let config = self
+            .options
+            .layout
+            .shadow
+            .merged_with(&self.window.rules().shadow);
+        let mut shadow = Shadow::new(config);
+        if !config.on || shadow.color(is_active).a == 0. {
+            return;
+        }
+        shadow.update_render_elements_draw_behind(
+            self.animated_tile_size(),
+            is_active,
+            radius,
+            self.scale,
+            1. - expanded_progress as f32,
+            draw_behind_window,
+        );
+        let location = location - Point::from((border_width, border_width));
+        shadow.render(renderer, location, push);
+    }
+
     pub fn tile_size(&self) -> Size<f64, Logical> {
         let mut size = self.window_size();
 

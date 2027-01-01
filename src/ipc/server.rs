@@ -381,28 +381,7 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
             let color = result.map_err(|_| String::from("error getting picked color"))?;
             Response::PickedColor(color)
         }
-        Request::Action(action) => {
-            validate_action(&action)?;
-
-            let (tx, rx) = async_channel::bounded(1);
-
-            let action = niri_config::Action::from(action);
-            ctx.event_loop.insert_idle(move |state| {
-                // Make sure some logic like workspace clean-up has a chance to run before doing
-                // actions.
-                state.niri.advance_animations();
-                // This action didn't come from an input, so just use the current time.
-                let time = InputTime::now();
-                state.do_action(action, false, time);
-                let _ = tx.send_blocking(());
-            });
-
-            // Wait until the action has been processed before returning. This is important for a
-            // few actions, for instance for DoScreenTransition this wait ensures that the screen
-            // contents were sampled into the texture.
-            let _ = rx.recv().await;
-            Response::Handled
-        }
+        Request::Action(action) => return process_action(&ctx.event_loop, action).await,
         Request::Output { output, action } => {
             action.validate()?;
 
@@ -463,6 +442,40 @@ async fn process(ctx: &ClientCtx, request: Request) -> Reply {
     };
 
     Ok(response)
+}
+
+pub(crate) async fn process_action(
+    event_loop: &LoopHandle<'static, State>,
+    action: Action,
+) -> Reply {
+    validate_action(&action)?;
+
+    let (tx, rx) = async_channel::bounded(1);
+
+    let action = niri_config::Action::try_from(action).map_err(|err| err.to_string())?;
+    event_loop.insert_idle(move |state| {
+        // Finish workspace cleanup before running the action.
+        state.niri.advance_animations();
+        let time = InputTime::now();
+        let result = state.try_do_action(action, false, time);
+        let _ = tx.send_blocking(result.map_err(|err| format!("{err:#}")));
+    });
+
+    // DoScreenTransition needs to sample the screen before the client gets a reply.
+    let completion = rx
+        .recv()
+        .await
+        .map_err(|_| String::from("action cancelled"))??;
+
+    if let Some(write) = completion {
+        write
+            .recv()
+            .await
+            .map_err(|_| String::from("screenshot write cancelled"))?
+            .map_err(|err| format!("{err:#}"))?;
+    }
+
+    Ok(Response::Handled)
 }
 
 fn validate_action(action: &Action) -> Result<(), String> {
