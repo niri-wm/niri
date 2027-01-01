@@ -36,6 +36,7 @@ debug {
     deactivate-unfocused-windows
     disable-10bit-output
     nested-show-host-cursor
+    disable-idle-drm-device-suspend
 }
 
 binds {
@@ -356,6 +357,22 @@ Until this is fixed in Smithay, you can disable 10-bit color formats by setting 
 ```kdl
 debug {
     disable-10bit-output
+}
+```
+
+### `disable-idle-drm-device-suspend`
+
+<sup>Since: next release</sup>
+
+Keep idle secondary GPUs and their renderers active.
+
+Use this flag to work around display hotplug, wakeup, or rendering failures on secondary GPUs.
+
+See [GPUs](./GPUs.md#power-management) for details.
+
+```kdl
+debug {
+    disable-idle-drm-device-suspend
 }
 ```
 
